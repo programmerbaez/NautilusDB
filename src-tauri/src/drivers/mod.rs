@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
+    query::QueryResult,
     ssh::Tunnel,
 };
 
@@ -21,11 +22,13 @@ pub struct DbObject {
     pub kind: String,
 }
 
-/// `get_schema` y `execute_query` se añaden en la Fase 2.
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
     async fn ping(&self) -> Result<()>;
     async fn list_objects(&self) -> Result<Vec<DbObject>>;
+    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult>;
+    /// Consulta inicial al abrir un objeto del explorador.
+    async fn default_query(&self, schema: &str, name: &str) -> Result<String>;
     async fn disconnect(&self);
 }
 
@@ -77,6 +80,12 @@ impl DatabaseDriver for Tunneled {
     }
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
         self.driver.list_objects().await
+    }
+    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
+        self.driver.execute_query(query, page).await
+    }
+    async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
+        self.driver.default_query(schema, name).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;

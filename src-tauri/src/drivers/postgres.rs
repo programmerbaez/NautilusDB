@@ -1,14 +1,16 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use sqlx::{
     postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode},
-    Row,
+    Column, Either, Executor, Row,
 };
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
-    error::Result,
+    error::{AppError, Result},
+    query::{single_statement, Page, QueryResult},
     profiles::{ConnectionProfile, SslMode},
 };
 
@@ -72,6 +74,54 @@ impl DatabaseDriver for PostgresDriver {
                 })
             })
             .collect()
+    }
+
+    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
+        let pageable = single_statement(query);
+        if page > 0 && !pageable {
+            return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
+        }
+        let mut connection = self.pool.acquire().await?;
+        // Al repetir para paginar, una transacción de solo lectura impide duplicar escrituras.
+        if page > 0 {
+            (&mut *connection).execute(sqlx::raw_sql("BEGIN READ ONLY")).await?;
+        }
+        let mut out = Page::new(page);
+        let outcome: std::result::Result<(), sqlx::Error> = async {
+            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(query));
+            while let Some(item) = stream.try_next().await? {
+                match item {
+                    Either::Left(done) => out.affected += done.rows_affected(),
+                    Either::Right(row) => {
+                        if out.columns.is_empty() {
+                            out.columns = row.columns().iter().map(|c| c.name().into()).collect();
+                        }
+                        if out.skip > 0 {
+                            out.skip -= 1;
+                            continue;
+                        }
+                        let mut values = Vec::with_capacity(row.len());
+                        for i in 0..row.len() {
+                            values.push(row.try_get_unchecked::<Option<String>, _>(i)?);
+                        }
+                        out.rows.push(values);
+                        if out.full() {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        (&mut *connection).execute(sqlx::raw_sql("ROLLBACK")).await?;
+        outcome?;
+        Ok(out.finish(pageable))
+    }
+
+    async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
+        let quote = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
+        Ok(format!("SELECT * FROM {}.{}", quote(schema), quote(name)))
     }
 
     async fn disconnect(&self) {

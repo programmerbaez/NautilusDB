@@ -1,8 +1,8 @@
 @import 'tailwindcss';
 @custom-variant dark (&:where(.dark, .dark *));
 
-:root { --bg:#fff; --panel:#f6f4f6; --fg:#1c171b; --muted:#6d646b; --line:#e5dfe4; --accent:#c2327f; color-scheme:light; }
-.dark { --bg:#19161a; --panel:#211d22; --fg:#f2ecf0; --muted:#a69ca4; --line:#353037; --accent:#f27ab9; color-scheme:dark; }
+:root { --bg:#fff; --panel:#f6f4f6; --fg:#1c171b; --muted:#6d646b; --line:#e5dfe4; --accent:#c2327f; --code-value:#1f6f5c; color-scheme:light; }
+.dark { --bg:#19161a; --panel:#211d22; --fg:#f2ecf0; --muted:#a69ca4; --line:#353037; --accent:#f27ab9; --code-value:#7fd0b8; color-scheme:dark; }
 @theme inline {
   --color-bg:var(--bg); --color-panel:var(--panel); --color-fg:var(--fg);
   --color-muted:var(--muted); --color-line:var(--line); --color-accent:var(--accent);

@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod queries;
 
 use serde::Serialize;
 

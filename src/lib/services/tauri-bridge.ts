@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { AppInfo, ConnectionProfile, DbObject } from '$lib/types/database';
+import type { AppInfo, ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
 
 /** Devuelve null cuando la interfaz corre en un navegador (npm run dev). */
 export async function getAppInfo(): Promise<AppInfo | null> {
@@ -26,3 +26,8 @@ export function errorMessage(error: unknown): string {
   if (typeof error === 'object' && error && 'message' in error) return String(error.message);
   return String(error);
 }
+
+export const executeQuery = (id: string, query: string, page: number) =>
+  invoke<QueryResult>('execute_query', { id, query, page });
+export const defaultQuery = (id: string, schema: string, name: string) =>
+  invoke<string>('default_query', { id, schema, name });

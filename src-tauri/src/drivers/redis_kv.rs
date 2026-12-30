@@ -1,16 +1,62 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use async_trait::async_trait;
+use serde_json::{json, Value};
 use redis::{
     aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionAddr,
-    IntoConnectionInfo, RedisConnectionInfo,
+    IntoConnectionInfo, RedisConnectionInfo, Value as Reply,
 };
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
+    query::{safe_numbers, QueryResult, PAGE_SIZE},
 };
+
+/// Comandos que se pueden repetir sin efectos para pasar de página.
+const READS: [&str; 7] = ["LRANGE", "SMEMBERS", "ZRANGE", "HGETALL", "HKEYS", "HVALS", "KEYS"];
+const BLOCKING: [&str; 8] = [
+    "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR", "BLPOP", "BRPOP", "BLMOVE", "SELECT",
+];
+
+/// Separa argumentos respetando comillas simples y dobles.
+fn split(line: &str) -> Result<Vec<String>> {
+    let mut args = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quote = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => current.get_or_insert_default().extend(chars.next()),
+            Some(_) => current.get_or_insert_default().push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                current.get_or_insert_default();
+            }
+            None if c.is_whitespace() => args.extend(current.take()),
+            None => current.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(AppError::Invalid("Faltan comillas de cierre.".into()));
+    }
+    args.extend(current);
+    Ok(args)
+}
+
+fn to_json(reply: Reply) -> Value {
+    match reply {
+        Reply::Nil => Value::Null,
+        Reply::Int(n) => json!(n),
+        Reply::Okay => json!("OK"),
+        Reply::SimpleString(s) => json!(s),
+        Reply::BulkString(b) => json!(String::from_utf8_lossy(&b)),
+        Reply::Array(items) => Value::Array(items.into_iter().map(to_json).collect()),
+        other => json!(format!("{other:?}")),
+    }
+}
 
 const MAX_KEYS: usize = 500;
 
@@ -105,6 +151,55 @@ impl DatabaseDriver for RedisDriver {
             objects.push(object("… hay más claves".into(), "notice"));
         }
         Ok(objects)
+    }
+
+    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
+        let args = split(query)?;
+        let Some((name, rest)) = args.split_first() else {
+            return Err(AppError::Invalid("Escribe un comando.".into()));
+        };
+        let name = name.to_uppercase();
+        if BLOCKING.contains(&name.as_str()) {
+            return Err(AppError::Invalid(format!("{name} no está permitido en el editor.")));
+        }
+        let pageable = READS.contains(&name.as_str());
+        if page > 0 && !pageable {
+            return Err(AppError::Invalid("Este comando no se pagina.".into()));
+        }
+        let reply: Reply = redis::cmd(&name)
+            .arg(rest)
+            .query_async(&mut self.connection.clone())
+            .await
+            .map_err(failed)?;
+        let mut items = match to_json(reply) {
+            Value::Array(items) => items,
+            single => vec![single],
+        };
+        let start = page.saturating_mul(PAGE_SIZE).min(items.len());
+        let has_more = pageable && items.len() > start + PAGE_SIZE;
+        let documents = items
+            .drain(start..)
+            .take(PAGE_SIZE)
+            .map(safe_numbers)
+            .collect();
+        Ok(QueryResult::Documents { documents, has_more })
+    }
+
+    async fn default_query(&self, _schema: &str, name: &str) -> Result<String> {
+        let kind: String = redis::cmd("TYPE")
+            .arg(name)
+            .query_async(&mut self.connection.clone())
+            .await
+            .map_err(failed)?;
+        let key = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+        Ok(match kind.as_str() {
+            "hash" => format!("HGETALL {key}"),
+            "list" => format!("LRANGE {key} 0 -1"),
+            "set" => format!("SMEMBERS {key}"),
+            "zset" => format!("ZRANGE {key} 0 -1 WITHSCORES"),
+            "stream" => format!("XRANGE {key} - + COUNT 100"),
+            _ => format!("GET {key}"),
+        })
     }
 
     async fn disconnect(&self) {}

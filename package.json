@@ -1,1 +1,8 @@
-{"name":"nautilusdb","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite","build":"vite build","check":"svelte-check --tsconfig ./tsconfig.json","tauri":"tauri"},"dependencies":{"@lucide/svelte":"0.561.0","@tauri-apps/api":"^2.13.0"},"devDependencies":{"@sveltejs/vite-plugin-svelte":"^7.4.0","@tailwindcss/vite":"^4.3.5","@tauri-apps/cli":"^2.13.1","svelte":"^5.63.1","svelte-check":"^4.8.2","tailwindcss":"^4.3.5","typescript":"^5.9.3","vite":"^8.4.6"}}
+{"name":"nautilusdb","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite","build":"vite build","check":"svelte-check --tsconfig ./tsconfig.json","tauri":"tauri"},"dependencies":{"@codemirror/lang-json": "^6.0.0",
+    "@codemirror/lang-sql": "^6.0.0",
+    "@codemirror/language": "^6.0.0",
+    "@codemirror/state": "^6.0.0",
+    "@codemirror/view": "^6.0.0",
+    "@lezer/highlight": "^1.0.0",
+    "codemirror": "^6.0.0",
+    "@lucide/svelte":"0.561.0","@tauri-apps/api":"^2.13.0"},"devDependencies":{"@sveltejs/vite-plugin-svelte":"^7.4.0","@tailwindcss/vite":"^4.3.5","@tauri-apps/cli":"^2.13.1","svelte":"^5.63.1","svelte-check":"^4.8.2","tailwindcss":"^4.3.5","typescript":"^5.9.3","vite":"^8.4.6"}}

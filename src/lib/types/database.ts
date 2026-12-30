@@ -31,3 +31,7 @@ export interface SshConfig {
   user: string;
   keyPath: string;
 }
+
+export type QueryResult =
+  | { type: 'table'; columns: string[]; rows: (string | null)[][]; affected: number; hasMore: boolean }
+  | { type: 'documents'; documents: unknown[]; hasMore: boolean };

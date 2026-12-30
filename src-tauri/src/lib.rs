@@ -2,11 +2,12 @@ mod commands;
 mod drivers;
 mod error;
 mod profiles;
+mod query;
 mod security;
 mod ssh;
 mod state;
 
-use commands::connections;
+use commands::{connections, queries};
 
 pub fn run() {
     // Varias dependencias traen rustls: se fija un único proveedor criptográfico.
@@ -20,7 +21,9 @@ pub fn run() {
             connections::delete_profile,
             connections::test_connection,
             connections::connect,
-            connections::disconnect
+            connections::disconnect,
+            queries::execute_query,
+            queries::default_query
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar NautilusDB");
