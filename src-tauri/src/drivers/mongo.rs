@@ -1,0 +1,96 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use mongodb::{
+    bson::doc,
+    options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
+    Client,
+};
+
+use super::{DatabaseDriver, DbObject};
+use crate::{
+    error::{AppError, Result},
+    profiles::{ConnectionProfile, SslMode},
+};
+
+pub struct MongoDriver {
+    client: Client,
+    database: String,
+}
+
+fn failed(e: mongodb::error::Error) -> AppError {
+    AppError::Driver(format!("MongoDB: {e}"))
+}
+
+impl MongoDriver {
+    pub fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
+        let mut options = ClientOptions::default();
+        options.hosts = vec![ServerAddress::Tcp {
+            host: profile.host.clone(),
+            port: Some(profile.port),
+        }];
+        options.app_name = Some("NautilusDB".into());
+        options.direct_connection = Some(true);
+        options.server_selection_timeout = Some(Duration::from_secs(10));
+        if !profile.user.is_empty() {
+            let mut credential = Credential::default();
+            credential.username = Some(profile.user.clone());
+            credential.password = password.map(String::from);
+            credential.source = Some("admin".into());
+            options.credential = Some(credential);
+        }
+        if matches!(profile.ssl_mode, SslMode::Require | SslMode::VerifyFull) {
+            let mut tls = TlsOptions::default();
+            tls.allow_invalid_certificates = Some(profile.ssl_mode == SslMode::Require);
+            options.tls = Some(Tls::Enabled(tls));
+        }
+        Ok(Self {
+            client: Client::with_options(options).map_err(failed)?,
+            database: profile.database.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl DatabaseDriver for MongoDriver {
+    async fn ping(&self) -> Result<()> {
+        let name = if self.database.is_empty() { "admin" } else { &self.database };
+        self.client
+            .database(name)
+            .run_command(doc! { "ping": 1 })
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_objects(&self) -> Result<Vec<DbObject>> {
+        let databases = if self.database.is_empty() {
+            self.client.list_database_names().await.map_err(failed)?
+        } else {
+            vec![self.database.clone()]
+        };
+        let mut objects = Vec::new();
+        for db in databases {
+            if self.database.is_empty() && ["admin", "local", "config"].contains(&db.as_str()) {
+                continue;
+            }
+            let mut names = self
+                .client
+                .database(&db)
+                .list_collection_names()
+                .await
+                .map_err(failed)?;
+            names.sort();
+            objects.extend(names.into_iter().map(|name| DbObject {
+                schema: db.clone(),
+                name,
+                kind: "collection".into(),
+            }));
+        }
+        Ok(objects)
+    }
+
+    async fn disconnect(&self) {
+        self.client.clone().shutdown().await;
+    }
+}

@@ -16,10 +16,18 @@ export interface ConnectionProfile {
   database: string;
   user: string;
   sslMode: SslMode;
+  ssh: SshConfig | null;
 }
 
 export interface DbObject {
   schema: string;
   name: string;
-  kind: 'table' | 'view';
+  kind: 'table' | 'view' | 'collection' | 'key' | 'notice';
+}
+
+export interface SshConfig {
+  host: string;
+  port: number;
+  user: string;
+  keyPath: string;
 }

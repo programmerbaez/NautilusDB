@@ -1,6 +1,9 @@
+mod mongo;
+mod mysql;
 mod postgres;
+mod redis_kv;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -8,6 +11,7 @@ use serde::Serialize;
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
+    ssh::Tunnel,
 };
 
 #[derive(Serialize)]
@@ -28,11 +32,53 @@ pub trait DatabaseDriver: Send + Sync {
 pub async fn connect(
     profile: &ConnectionProfile,
     password: Option<&str>,
+    ssh_secret: Option<&str>,
 ) -> Result<Arc<dyn DatabaseDriver>> {
-    match profile.engine {
-        Engine::Postgresql => Ok(Arc::new(
-            postgres::PostgresDriver::connect(profile, password).await?,
-        )),
-        _ => Err(AppError::Invalid("Este motor aún no está disponible.".into())),
+    let mut target = profile.clone();
+    let tunnel = match &profile.ssh {
+        Some(ssh) => {
+            let tunnel = Tunnel::open(ssh, ssh_secret, &profile.host, profile.port).await?;
+            target.host = "127.0.0.1".into();
+            target.port = tunnel.local_port;
+            Some(tunnel)
+        }
+        None => None,
+    };
+    let attempt = async {
+        let driver: Arc<dyn DatabaseDriver> = match target.engine {
+            Engine::Postgresql => {
+                Arc::new(postgres::PostgresDriver::connect(&target, password).await?)
+            }
+            Engine::Mariadb => Arc::new(mysql::MySqlDriver::connect(&target, password).await?),
+            Engine::Mongodb => Arc::new(mongo::MongoDriver::connect(&target, password)?),
+            Engine::Redis => Arc::new(redis_kv::RedisDriver::connect(&target, password).await?),
+        };
+        Ok::<_, AppError>(driver)
+    };
+    let driver = tokio::time::timeout(Duration::from_secs(15), attempt)
+        .await
+        .map_err(|_| AppError::Driver("Tiempo de conexión agotado.".into()))??;
+    Ok(match tunnel {
+        Some(tunnel) => Arc::new(Tunneled { driver, _tunnel: tunnel }),
+        None => driver,
+    })
+}
+
+/// Mantiene vivo el túnel mientras exista el driver.
+struct Tunneled {
+    driver: Arc<dyn DatabaseDriver>,
+    _tunnel: Tunnel,
+}
+
+#[async_trait]
+impl DatabaseDriver for Tunneled {
+    async fn ping(&self) -> Result<()> {
+        self.driver.ping().await
+    }
+    async fn list_objects(&self) -> Result<Vec<DbObject>> {
+        self.driver.list_objects().await
+    }
+    async fn disconnect(&self) {
+        self.driver.disconnect().await;
     }
 }

@@ -17,7 +17,7 @@
 
   const blank = (): ConnectionProfile => ({
     id: '', name: '', engine: 'postgresql', host: 'localhost', port: 5432,
-    database: 'postgres', user: 'postgres', sslMode: 'prefer'
+    database: 'postgres', user: 'postgres', sslMode: 'prefer', ssh: null
   });
 
   async function run(id: string, action: () => Promise<void>) {

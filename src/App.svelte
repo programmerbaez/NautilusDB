@@ -25,7 +25,7 @@
     <main class="grid place-content-center justify-items-center gap-3 p-6 text-center">
       <img src={logo} alt="Logo de NautilusDB" class="size-32" />
       <h1 class="text-lg font-semibold">NautilusDB</h1>
-      <p class="text-muted">Crea una conexión PostgreSQL con el botón +.</p>
+      <p class="text-muted">Crea una conexión con el botón +.</p>
     </main>
   </div>
 

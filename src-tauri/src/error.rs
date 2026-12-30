@@ -8,6 +8,10 @@ pub enum AppError {
     Database(#[from] sqlx::Error),
     #[error("Llavero del sistema: {0}")]
     Keyring(#[from] keyring::Error),
+    #[error("{0}")]
+    Driver(String),
+    #[error("Túnel SSH: {0}")]
+    Ssh(String),
     #[error("Archivo de perfiles: {0}")]
     Storage(String),
 }
@@ -20,6 +24,8 @@ impl Serialize for AppError {
             Self::Invalid(_) => "invalid",
             Self::Database(_) => "database",
             Self::Keyring(_) => "keyring",
+            Self::Driver(_) => "driver",
+            Self::Ssh(_) => "ssh",
             Self::Storage(_) => "storage",
         };
         let mut s = serializer.serialize_struct("AppError", 2)?;

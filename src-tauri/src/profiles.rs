@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::error::{AppError, Result};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
     Mariadb,
@@ -14,13 +14,23 @@ pub enum Engine {
     Redis,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SslMode {
     Disable,
     Prefer,
     Require,
     VerifyFull,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// Vacío = autenticación por contraseña.
+    pub key_path: String,
 }
 
 /// La contraseña nunca forma parte del perfil: vive en el llavero.
@@ -35,6 +45,8 @@ pub struct ConnectionProfile {
     pub database: String,
     pub user: String,
     pub ssl_mode: SslMode,
+    #[serde(default)]
+    pub ssh: Option<SshConfig>,
 }
 
 fn storage(e: impl std::fmt::Display) -> AppError {
