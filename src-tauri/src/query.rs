@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-pub const PAGE_SIZE: usize = 100;
+pub const PAGE_SIZE: usize = 500;
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]

@@ -98,6 +98,10 @@
     });
   }
 
+  let filter = $state('');
+  const visible = (list: DbObject[]) =>
+    list.filter((o) => `${o.schema}.${o.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
+
   reload();
 </script>
 
@@ -108,6 +112,8 @@
     <button aria-label="Nueva conexión" title="Nueva conexión" onclick={() => (editing = blank())}><Plus size={16} /></button>
   </div>
   {#if error}<p role="alert" class="mb-2 break-words text-accent select-text">{error}</p>{/if}
+  <input id="object-filter" class="field mb-2" type="search" placeholder="Filtrar tablas y claves" aria-label="Filtrar objetos"
+    autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={filter} />
   {#if pending}
     <div class="mb-2 rounded-lg border border-line p-2 break-words">
       <p>¿Ejecutar {pending.path.split(/[\\/]/).pop()} en {pending.name}? Puede modificar o borrar datos.</p>
@@ -136,15 +142,15 @@
     </div>
     {#if objects[p.id]}
       <ul class="mb-2 border-l border-line pl-3 text-muted">
-        {#each objects[p.id] as o (`${o.schema}.${o.name}`)}
+        {#each visible(objects[p.id]) as o (`${o.schema}.${o.name}`)}
           <li>
             <button class="w-full truncate text-left hover:text-fg" disabled={o.kind === 'notice'}
               onclick={() => session.openObject(p, o)}>
-              {o.schema}.{o.name}{o.kind === 'view' ? ' (vista)' : ''}
+              {['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}{o.name}{o.kind === 'view' ? ' (vista)' : ''}
             </button>
           </li>
         {:else}
-          <li>Sin tablas ni vistas.</li>
+          <li>{filter ? 'Nada coincide con el filtro.' : 'Sin tablas ni vistas.'}</li>
         {/each}
       </ul>
     {/if}

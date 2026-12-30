@@ -1,4 +1,5 @@
 import { defaultQuery, errorMessage, executeQuery } from '$lib/services/tauri-bridge';
+import { workbench } from './workbench.svelte';
 import type { ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
 
 export class Tab {
@@ -8,13 +9,17 @@ export class Tab {
   error = $state('');
   busy = $state(false);
   private executed = '';
+  title = $state('');
 
-  constructor(readonly profile: ConnectionProfile) {}
+  constructor(readonly profile: ConnectionProfile, title = profile.name) {
+    this.title = title;
+  }
 
   async run(query: string, page = 0) {
     if (this.busy || !query.trim()) return;
     this.busy = true;
     this.error = '';
+    if (page === 0) workbench.record(this.profile.id, query);
     try {
       this.result = await executeQuery(this.profile.id, query, page);
       this.executed = query;
@@ -33,22 +38,39 @@ export class Tab {
 }
 
 class Session {
-  private tabs: Record<string, Tab> = {};
+  tabs = $state.raw<Tab[]>([]);
   current = $state.raw<Tab | null>(null);
 
   select(profile: ConnectionProfile) {
-    this.current = this.tabs[profile.id] ??= new Tab(profile);
+    this.current = this.tabs.find((t) => t.profile.id === profile.id) ?? this.add(profile);
+  }
+
+  add(profile: ConnectionProfile, title?: string) {
+    const tab = new Tab(profile, title);
+    this.tabs = [...this.tabs, tab];
+    this.current = tab;
+    return tab;
+  }
+
+  close(tab: Tab) {
+    const index = this.tabs.indexOf(tab);
+    this.tabs = this.tabs.filter((t) => t !== tab);
+    if (this.current === tab) this.current = this.tabs[Math.max(0, index - 1)] ?? null;
   }
 
   forget(id: string) {
-    delete this.tabs[id];
-    if (this.current?.profile.id === id) this.current = null;
+    this.tabs.filter((t) => t.profile.id === id).forEach((t) => this.close(t));
   }
 
+  /** Cada objeto tiene su pestaña; si ya está abierta, solo se enfoca. */
   async openObject(profile: ConnectionProfile, object: DbObject) {
-    this.select(profile);
-    const tab = this.current!;
-    if (tab.busy) return;
+    const title = `${object.schema}.${object.name}`;
+    const existing = this.tabs.find((t) => t.profile.id === profile.id && t.title === title);
+    if (existing) {
+      this.current = existing;
+      return;
+    }
+    const tab = this.add(profile, title);
     try {
       tab.text = await defaultQuery(profile.id, object.schema, object.name);
       await tab.run(tab.text);
