@@ -31,3 +31,4 @@ export const executeQuery = (id: string, query: string, page: number) =>
   invoke<QueryResult>('execute_query', { id, query, page });
 export const defaultQuery = (id: string, schema: string, name: string) =>
   invoke<string>('default_query', { id, schema, name });
+export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });

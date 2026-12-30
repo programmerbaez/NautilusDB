@@ -11,7 +11,12 @@ use crate::{
 fn validate(p: &ConnectionProfile) -> Result<()> {
     let sql = matches!(p.engine, Engine::Postgresql | Engine::Mariadb);
     let blank = |v: &str| v.trim().is_empty();
-    if blank(&p.name) || blank(&p.host) || p.port == 0 || (sql && blank(&p.user)) {
+    let invalid = if p.engine == Engine::Sqlite {
+        blank(&p.name) || blank(&p.database) || p.ssh.is_some()
+    } else {
+        blank(&p.name) || blank(&p.host) || p.port == 0 || (sql && blank(&p.user))
+    };
+    if invalid {
         return Err(AppError::Invalid("Completa los campos obligatorios.".into()));
     }
     if !sql && p.ssl_mode == SslMode::Prefer {

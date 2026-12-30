@@ -12,6 +12,7 @@ pub enum Engine {
     Postgresql,
     Mongodb,
     Redis,
+    Sqlite,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]

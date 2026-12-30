@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { open } from '@tauri-apps/plugin-dialog';
   import Select from '$lib/components/ui/Select.svelte';
   import { errorMessage, saveProfile, testConnection } from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, Engine, SslMode } from '$lib/types/database';
@@ -29,6 +30,7 @@
     { value: 'postgresql', label: 'PostgreSQL', port: 5432, user: 'postgres', database: 'postgres' },
     { value: 'mariadb', label: 'MariaDB / MySQL', port: 3306, user: 'root', database: '' },
     { value: 'mongodb', label: 'MongoDB', port: 27017, user: '', database: '' },
+    { value: 'sqlite', label: 'SQLite', port: 0, user: '', database: '' },
     { value: 'redis', label: 'Redis', port: 6379, user: '', database: '0' }
   ];
   const sql = $derived(form.engine === 'postgresql' || form.engine === 'mariadb');
@@ -37,6 +39,12 @@
     const { port, user, database } = engines.find((e) => e.value === value)!;
     Object.assign(form, { engine: value, port, user, database });
     form.sslMode = value === 'postgresql' || value === 'mariadb' ? 'prefer' : 'disable';
+    if (value === 'sqlite') form.ssh = null;
+  }
+
+  async function pick() {
+    const path = await open({ filters: [{ name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] }] });
+    if (path) form.database = path;
   }
 
   const toggleSsh = (on: boolean) =>
@@ -80,6 +88,10 @@
       <Select label="Motor" value={form.engine} options={engines} onchange={setEngine} />
     </div>
     <label>Nombre<input class="field" bind:value={form.name} required /></label>
+    {#if form.engine === 'sqlite'}
+      <label>Archivo<input class="field" bind:value={form.database} required /></label>
+      <button type="button" class="btn" onclick={pick}>Elegir archivo…</button>
+    {:else}
     <div class="grid grid-cols-[1fr_96px] gap-2">
       <label>Host<input class="field" bind:value={form.host} required /></label>
       <label>Puerto<input class="field" type="number" min="1" max="65535" bind:value={form.port} required /></label>
@@ -112,6 +124,7 @@
         <input class="field" type="password" bind:value={sshSecret} placeholder={profile.ssh ? 'Sin cambios' : ''} />
       </label>
       <p class="text-muted">El host de arriba se resuelve desde el servidor SSH.</p>
+    {/if}
     {/if}
     <p role="status" class="min-h-5 break-words text-muted select-text">{busy ? 'Conectando…' : status}</p>
     <div class="flex justify-end gap-2">

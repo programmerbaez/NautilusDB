@@ -1,4 +1,4 @@
-export type Engine = 'mariadb' | 'postgresql' | 'mongodb' | 'redis';
+export type Engine = 'mariadb' | 'postgresql' | 'mongodb' | 'redis' | 'sqlite';
 
 export interface AppInfo {
   version: string;

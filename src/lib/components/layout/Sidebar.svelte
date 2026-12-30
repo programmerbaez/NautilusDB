@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { open as pickFile } from '@tauri-apps/plugin-dialog';
+  import Upload from '@lucide/svelte/icons/upload';
   import Database from '@lucide/svelte/icons/database';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
@@ -52,15 +54,70 @@
     await bridge.listProfiles().then((list) => (profiles = list));
   });
 
+  let pending = $state<{ path: string; id: string; name: string } | null>(null);
+  let notice = $state('');
+
+  /** SQLite se añade como conexión; un .sql se ejecuta en la conexión activa. */
+  async function importFile() {
+    error = notice = '';
+    pending = null;
+    const path = await pickFile({
+      filters: [{ name: 'SQL o SQLite', extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
+    });
+    if (!path) return;
+    if (!path.toLowerCase().endsWith('.sql')) {
+      await run('import', async () => {
+        const saved = await bridge.saveProfile(
+          { ...blank(), engine: 'sqlite', name: path.split(/[\\/]/).pop()!, host: '', port: 0,
+            user: '', database: path, sslMode: 'disable' },
+          null, null
+        );
+        profiles = await bridge.listProfiles();
+        await open(saved);
+      });
+      return;
+    }
+    const target = session.current?.profile;
+    if (!target || !objects[target.id] || ['mongodb', 'redis'].includes(target.engine)) {
+      error = 'Abre primero una conexión SQL para importar el archivo.';
+      return;
+    }
+    pending = { path, id: target.id, name: target.name };
+  }
+
+  function confirmImport() {
+    const { path, id } = pending!;
+    pending = null;
+    run(id, async () => {
+      try {
+        const affected = await bridge.importSql(id, path);
+        notice = `Importación terminada. Filas afectadas: ${affected}.`;
+      } finally {
+        objects[id] = await bridge.connect(id);
+      }
+    });
+  }
+
   reload();
 </script>
 
 <aside class="min-h-0 overflow-auto border-r border-line bg-panel p-3">
   <div class="mb-2 flex items-center justify-between">
     <h2 class="flex items-center gap-2 font-semibold"><Database size={14} /> Conexiones</h2>
+    <button class="ml-auto mr-2" aria-label="Importar archivo" title="Importar .sql o SQLite" disabled={busy !== ''} onclick={importFile}><Upload size={15} /></button>
     <button aria-label="Nueva conexión" title="Nueva conexión" onclick={() => (editing = blank())}><Plus size={16} /></button>
   </div>
   {#if error}<p role="alert" class="mb-2 break-words text-accent select-text">{error}</p>{/if}
+  {#if pending}
+    <div class="mb-2 rounded-lg border border-line p-2 break-words">
+      <p>¿Ejecutar {pending.path.split(/[\\/]/).pop()} en {pending.name}? Puede modificar o borrar datos.</p>
+      <div class="mt-2 flex gap-2">
+        <button class="btn" onclick={() => (pending = null)}>Cancelar</button>
+        <button class="btn bg-accent text-bg" onclick={confirmImport}>Ejecutar</button>
+      </div>
+    </div>
+  {/if}
+  {#if notice}<p role="status" class="mb-2 text-muted">{notice}</p>{/if}
   {#each profiles as p (p.id)}
     <div class="flex items-center gap-1.5 py-1">
       <button class="min-w-0 flex-1 truncate text-left" disabled={busy !== ''} title="Conectar" onclick={() => open(p)}>

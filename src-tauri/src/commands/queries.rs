@@ -41,3 +41,16 @@ pub async fn default_query(
 ) -> Result<String> {
     driver(&state, &id).await?.default_query(&schema, &name).await
 }
+
+const MAX_SCRIPT: u64 = 50 * 1024 * 1024;
+
+#[tauri::command]
+pub async fn import_sql(state: State<'_, AppState>, id: String, path: String) -> Result<u64> {
+    let driver = driver(&state, &id).await?;
+    let unreadable = |e: std::io::Error| AppError::Invalid(format!("No se pudo leer el archivo: {e}"));
+    if std::fs::metadata(&path).map_err(unreadable)?.len() > MAX_SCRIPT {
+        return Err(AppError::Invalid("El archivo supera los 50 MB.".into()));
+    }
+    let script = std::fs::read_to_string(&path).map_err(unreadable)?;
+    driver.run_script(&script).await
+}

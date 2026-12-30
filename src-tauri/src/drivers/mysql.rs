@@ -125,6 +125,13 @@ impl DatabaseDriver for MySqlDriver {
         Ok(format!("SELECT * FROM {}.{}", quote(schema), quote(name)))
     }
 
+    async fn run_script(&self, script: &str) -> Result<u64> {
+        let mut connection = self.pool.acquire().await?;
+        let outcome = (&mut *connection).execute(sqlx::raw_sql(script)).await;
+        (&mut *connection).execute(sqlx::raw_sql("ROLLBACK")).await?;
+        Ok(outcome?.rows_affected())
+    }
+
     async fn disconnect(&self) {
         self.pool.close().await;
     }

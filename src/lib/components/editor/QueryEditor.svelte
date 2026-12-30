@@ -1,6 +1,6 @@
 <script lang="ts">
   import { json } from '@codemirror/lang-json';
-  import { MariaSQL, PostgreSQL, sql } from '@codemirror/lang-sql';
+  import { MariaSQL, PostgreSQL, sql, SQLite } from '@codemirror/lang-sql';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { Prec } from '@codemirror/state';
   import { keymap } from '@codemirror/view';
@@ -36,7 +36,7 @@
     const language =
       engine === 'mongodb' ? [json()]
       : engine === 'redis' ? []
-      : [sql({ dialect: engine === 'postgresql' ? PostgreSQL : MariaSQL })];
+      : [sql({ dialect: engine === 'postgresql' ? PostgreSQL : engine === 'sqlite' ? SQLite : MariaSQL })];
     view = new EditorView({
       parent: node,
       doc: tab.text,

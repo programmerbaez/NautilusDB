@@ -2,6 +2,7 @@ mod mongo;
 mod mysql;
 mod postgres;
 mod redis_kv;
+mod sqlite;
 
 use std::{sync::Arc, time::Duration};
 
@@ -29,6 +30,10 @@ pub trait DatabaseDriver: Send + Sync {
     async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult>;
     /// Consulta inicial al abrir un objeto del explorador.
     async fn default_query(&self, schema: &str, name: &str) -> Result<String>;
+    /// Ejecuta un script con varias sentencias y devuelve las filas afectadas.
+    async fn run_script(&self, _script: &str) -> Result<u64> {
+        Err(AppError::Invalid("Este motor no importa archivos .sql.".into()))
+    }
     async fn disconnect(&self);
 }
 
@@ -54,6 +59,7 @@ pub async fn connect(
             }
             Engine::Mariadb => Arc::new(mysql::MySqlDriver::connect(&target, password).await?),
             Engine::Mongodb => Arc::new(mongo::MongoDriver::connect(&target, password)?),
+            Engine::Sqlite => Arc::new(sqlite::SqliteDriver::connect(&target).await?),
             Engine::Redis => Arc::new(redis_kv::RedisDriver::connect(&target, password).await?),
         };
         Ok::<_, AppError>(driver)
@@ -86,6 +92,9 @@ impl DatabaseDriver for Tunneled {
     }
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
         self.driver.default_query(schema, name).await
+    }
+    async fn run_script(&self, script: &str) -> Result<u64> {
+        self.driver.run_script(script).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;
