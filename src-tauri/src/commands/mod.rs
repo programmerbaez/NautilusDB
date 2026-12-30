@@ -1,3 +1,5 @@
+pub mod connections;
+
 use serde::Serialize;
 
 #[derive(Serialize)]

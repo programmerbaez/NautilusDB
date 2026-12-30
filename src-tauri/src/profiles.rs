@@ -1,0 +1,64 @@
+use std::{fs, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::error::{AppError, Result};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Mariadb,
+    Postgresql,
+    Mongodb,
+    Redis,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    Disable,
+    Prefer,
+    Require,
+    VerifyFull,
+}
+
+/// La contraseña nunca forma parte del perfil: vive en el llavero.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub ssl_mode: SslMode,
+}
+
+fn storage(e: impl std::fmt::Display) -> AppError {
+    AppError::Storage(e.to_string())
+}
+
+fn path(app: &AppHandle) -> Result<PathBuf> {
+    let dir = app.path().app_config_dir().map_err(storage)?;
+    fs::create_dir_all(&dir).map_err(storage)?;
+    Ok(dir.join("connections.json"))
+}
+
+pub fn load(app: &AppHandle) -> Result<Vec<ConnectionProfile>> {
+    match fs::read(path(app)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(storage),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(storage(e)),
+    }
+}
+
+/// Escribe en un temporal y renombra para no dejar el archivo a medias.
+pub fn store(app: &AppHandle, profiles: &[ConnectionProfile]) -> Result<()> {
+    let target = path(app)?;
+    let temp = target.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec_pretty(profiles).map_err(storage)?).map_err(storage)?;
+    fs::rename(temp, target).map_err(storage)
+}

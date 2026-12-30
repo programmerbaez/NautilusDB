@@ -10,3 +10,14 @@
 html, body, #app { height:100%; margin:0; overflow:hidden; }
 body { background:var(--bg); color:var(--fg); font:13px/1.5 system-ui, sans-serif; user-select:none; }
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+input { user-select: text; }
+.glass {
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 8px 24px rgb(0 0 0 / 0.18);
+}
+.field { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 4px 8px; }
+.btn { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px; }
+.btn:disabled { opacity: 0.5; }
