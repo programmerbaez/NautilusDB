@@ -1,0 +1,12 @@
+@import 'tailwindcss';
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root { --bg:#fff; --panel:#f6f4f6; --fg:#1c171b; --muted:#6d646b; --line:#e5dfe4; --accent:#c2327f; color-scheme:light; }
+.dark { --bg:#19161a; --panel:#211d22; --fg:#f2ecf0; --muted:#a69ca4; --line:#353037; --accent:#f27ab9; color-scheme:dark; }
+@theme inline {
+  --color-bg:var(--bg); --color-panel:var(--panel); --color-fg:var(--fg);
+  --color-muted:var(--muted); --color-line:var(--line); --color-accent:var(--accent);
+}
+html, body, #app { height:100%; margin:0; overflow:hidden; }
+body { background:var(--bg); color:var(--fg); font:13px/1.5 system-ui, sans-serif; user-select:none; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
