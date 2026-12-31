@@ -130,8 +130,7 @@ pub fn resolve_keys(columns: &[TableColumn], keys: &[EditValue]) -> Result<Vec<R
                 column.name
             )));
         }
-        let normalized =
-            transfer::normalize_cell(cell, column).map_err(|message| AppError::Invalid(message))?;
+        let normalized = transfer::normalize_cell(cell, column).map_err(AppError::Invalid)?;
         ordered.push(Resolved {
             column: (*column).clone(),
             cell: normalized,
@@ -150,8 +149,7 @@ pub fn resolve_changes(columns: &[TableColumn], changes: &[EditValue]) -> Result
     resolved
         .into_iter()
         .map(|(column, cell)| {
-            let normalized = transfer::normalize_cell(cell, column)
-                .map_err(|message| AppError::Invalid(message))?;
+            let normalized = transfer::normalize_cell(cell, column).map_err(AppError::Invalid)?;
             Ok(Resolved {
                 column: column.clone(),
                 cell: normalized,
@@ -167,8 +165,7 @@ pub fn resolve_insert(columns: &[TableColumn], values: &[EditValue]) -> Result<V
         if column.identity && matches!(cell, Cell::Null) {
             continue;
         }
-        let normalized =
-            transfer::normalize_cell(cell, column).map_err(|message| AppError::Invalid(message))?;
+        let normalized = transfer::normalize_cell(cell, column).map_err(AppError::Invalid)?;
         out.push(Resolved {
             column: column.clone(),
             cell: normalized,
