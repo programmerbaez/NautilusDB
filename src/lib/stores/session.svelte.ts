@@ -9,6 +9,7 @@ export class Tab {
   text = $state('');
   result = $state.raw<QueryResult | null>(null);
   page = $state(0);
+  pageSize = $state(workbench.pageSize);
   error = $state<unknown>(null);
   busy = $state(false);
   private executed = '';
@@ -20,13 +21,15 @@ export class Tab {
 
   async run(query: string, page = 0) {
     if (this.busy || !query.trim()) return;
+    const pageSize = page === 0 ? workbench.pageSize : this.pageSize;
     this.busy = true;
     this.error = null;
     if (page === 0) workbench.record(this.profile.id, query);
     try {
-      this.result = await executeQuery(this.profile.id, query, page);
+      this.result = await executeQuery(this.profile.id, query, page, pageSize);
       this.executed = query;
       this.page = page;
+      this.pageSize = pageSize;
     } catch (e) {
       this.error = e;
       if (page === 0) this.result = null;

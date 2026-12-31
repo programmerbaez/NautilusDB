@@ -36,6 +36,10 @@ const esMessages = {
   'settings.title': 'Ajustes',
   'settings.appearance': 'Apariencia',
   'settings.language': 'Idioma',
+  'settings.results': 'Resultados',
+  'settings.pageSize': 'Tamaño de página',
+  'settings.pageSizeOption': '{size}',
+  'settings.pageSizeHint': 'Se aplica a las próximas consultas; las pestañas abiertas conservan su tamaño al paginar.',
   'settings.close': 'Cerrar',
 
   'help.title': 'Ayuda',
@@ -163,6 +167,7 @@ const esMessages = {
   'workspace.editorAria': 'Editor de consultas de {title}',
   'workspace.splitterAria': 'Redimensionar editor y resultados',
   'workspace.resultsAria': 'Resultados',
+  'workspace.limitNotice': 'Se muestran los primeros {limit} resultados. Usa Siguiente para ver más o cambia el tamaño de página en Ajustes.',
 
   'tabs.aria': 'Pestañas',
   'tabs.title': '{title} en {profile}',
@@ -211,6 +216,10 @@ const enMessages: Record<MessageKey, string> = {
   'settings.title': 'Settings',
   'settings.appearance': 'Appearance',
   'settings.language': 'Language',
+  'settings.results': 'Results',
+  'settings.pageSize': 'Page size',
+  'settings.pageSizeOption': '{size}',
+  'settings.pageSizeHint': 'Applies to subsequent queries; open tabs keep their size while paging.',
   'settings.close': 'Close',
 
   'help.title': 'Help',
@@ -338,6 +347,7 @@ const enMessages: Record<MessageKey, string> = {
   'workspace.editorAria': 'Query editor for {title}',
   'workspace.splitterAria': 'Resize editor and results',
   'workspace.resultsAria': 'Results',
+  'workspace.limitNotice': 'Showing the first {limit} results. Use Next to see more or change the page size in Settings.',
 
   'tabs.aria': 'Tabs',
   'tabs.title': '{title} on {profile}',
@@ -386,7 +396,7 @@ const esHelp: HelpContent = {
   engines: [
     {
       name: 'PostgreSQL',
-      summary: 'SQL estándar con comillas dobles para identificadores. Las consultas de una sola sentencia se pueden paginar; la paginación usa una transacción de solo lectura.',
+      summary: 'SQL estándar con comillas dobles para identificadores. Las consultas SELECT de una sola sentencia se paginan en el servidor con LIMIT/OFFSET; el resto se repite en una transacción de solo lectura.',
       examples: [
         '-- Tablas del esquema public',
         'SELECT * FROM public."tabla" LIMIT 100;',
@@ -395,7 +405,7 @@ const esHelp: HelpContent = {
     },
     {
       name: 'MariaDB / MySQL',
-      summary: 'SQL con identificadores entre comillas invertidas. Las consultas de una sola sentencia se pueden paginar; la paginación usa una transacción de solo lectura.',
+      summary: 'SQL con identificadores entre comillas invertidas. Las consultas SELECT de una sola sentencia se paginan en el servidor con LIMIT/OFFSET; el resto se repite en una transacción de solo lectura.',
       examples: [
         'SHOW TABLES;',
         'SELECT * FROM `base`.`tabla` LIMIT 100;'
@@ -403,7 +413,7 @@ const esHelp: HelpContent = {
     },
     {
       name: 'SQLite',
-      summary: 'Abre archivos existentes; nunca crea una base nueva. Usa comillas dobles para identificadores. La paginación bloquea las escrituras.',
+      summary: 'Abre archivos existentes; nunca crea una base nueva. Usa comillas dobles para identificadores. Las consultas SELECT se paginan con LIMIT/OFFSET y al paginar se bloquean las escrituras.',
       examples: [
         'SELECT * FROM "tabla" LIMIT 100;',
         "SELECT name FROM sqlite_master WHERE type = 'table';"
@@ -411,7 +421,7 @@ const esHelp: HelpContent = {
     },
     {
       name: 'MongoDB',
-      summary: 'Consulta JSON con collection (obligatoria) y database, filter, sort y projection opcionales. Devuelve hasta 500 documentos por página.',
+      summary: 'Consulta JSON con collection (obligatoria) y database, filter, sort y projection opcionales. Devuelve hasta el tamaño de página configurado en Ajustes (100, 500, 1000 o 5000) documentos por página.',
       examples: [
         '{',
         '  "database": "tienda",',
@@ -485,7 +495,7 @@ const enHelp: HelpContent = {
   engines: [
     {
       name: 'PostgreSQL',
-      summary: 'Standard SQL with double quotes for identifiers. Single-statement queries can be paginated; pagination uses a read-only transaction.',
+      summary: 'Standard SQL with double quotes for identifiers. Single-statement SELECT queries are paginated on the server with LIMIT/OFFSET; other queries are repeated in a read-only transaction.',
       examples: [
         '-- Tables in the public schema',
         'SELECT * FROM public."table" LIMIT 100;',
@@ -494,7 +504,7 @@ const enHelp: HelpContent = {
     },
     {
       name: 'MariaDB / MySQL',
-      summary: 'SQL with backtick-quoted identifiers. Single-statement queries can be paginated; pagination uses a read-only transaction.',
+      summary: 'SQL with backtick-quoted identifiers. Single-statement SELECT queries are paginated on the server with LIMIT/OFFSET; other queries are repeated in a read-only transaction.',
       examples: [
         'SHOW TABLES;',
         'SELECT * FROM `database`.`table` LIMIT 100;'
@@ -502,7 +512,7 @@ const enHelp: HelpContent = {
     },
     {
       name: 'SQLite',
-      summary: 'Opens existing files; never creates a new database. Use double quotes for identifiers. Pagination blocks writes.',
+      summary: 'Opens existing files; never creates a new database. Use double quotes for identifiers. SELECT queries are paginated with LIMIT/OFFSET and paging blocks writes.',
       examples: [
         'SELECT * FROM "table" LIMIT 100;',
         "SELECT name FROM sqlite_master WHERE type = 'table';"
@@ -510,7 +520,7 @@ const enHelp: HelpContent = {
     },
     {
       name: 'MongoDB',
-      summary: 'JSON query with a required collection and optional database, filter, sort, and projection fields. Returns up to 500 documents per page.',
+      summary: 'JSON query with a required collection and optional database, filter, sort, and projection fields. Returns up to the page size configured in Settings (100, 500, 1000, or 5000) documents per page.',
       examples: [
         '{',
         '  "database": "shop",',
@@ -690,6 +700,8 @@ const enBackend: BackendTranslations = {
     'Filtro de MongoDB no válido.': 'Invalid MongoDB filter.',
     'Indica "database" en la consulta.': 'Specify "database" in the query.',
     'Solo se pagina una sentencia.': 'Only a single statement can be paginated.',
+    'Tamaño de página no válido (100, 500, 1000 o 5000).':
+      'Invalid page size (100, 500, 1000, or 5000).',
     'Faltan comillas de cierre.': 'A closing quote is missing.',
     'La base de Redis es un número.': 'The Redis database must be a number.',
     'Escribe un comando.': 'Type a command.',

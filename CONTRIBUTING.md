@@ -51,7 +51,9 @@ Puesta en marcha:
 - `src-tauri/src/error.rs`: `AppError`, códigos estables y acciones sugeridas.
 - `src-tauri/src/logging.rs` y `diagnostics.rs`: registro JSON rotado con redacción y exportación de diagnóstico.
 - `src-tauri/src/updater.rs`: canales estable/beta y comprobación/instalación firmada.
-- `src-tauri/src/ssh.rs`, `security/`, `profiles.rs`, `query.rs`, `state.rs`: túnel SSH, TLS, perfiles, paginación y estado compartido.
+- `src-tauri/src/ssh.rs`, `security/`, `profiles.rs`, `query.rs`, `state.rs`: túnel SSH, TLS, perfiles, paginación (`LIMIT/OFFSET` en servidor y detección de sentencias) y estado compartido.
+- `src-tauri/examples/bench_pagination.rs`: benchmark reproducible de paginación con 1M de filas en SQLite, PostgreSQL y MySQL/MariaDB.
+- `docs/pagination-benchmark.md`: metodología, resultados medidos y comandos para reproducir el benchmark.
 - `scripts/`: utilidades de versión, notas de release y verificación de artefactos.
 - `.github/workflows/`: `ci.yml`, `release.yml` y `beta-channel.yml`.
 
@@ -81,8 +83,8 @@ Todo texto visible para el usuario debe salir del catálogo; no debe quedar text
 - Clasifica los errores en `ErrorCode` (`auth`, `network`, `ssl`, `ssh`, `timeout`, `driver`, `invalid`, `keyring`, `storage`, `update`) y añade la acción sugerida en `ErrorCode::action`.
 - `AppError::detail()` devuelve el detalle técnico sin prefijo ni acción; el catálogo del frontend traduce ese detalle cuando existe equivalencia. Si añades un mensaje de validación en español, su traducción al inglés debe ir en `enBackend`.
 - Registra eventos con `logging::emit` o mediante los ayudantes de conexión/consulta, sin incluir contraseñas, tokens, cadenas de conexión ni contenido de consultas. Los registros de errores recientes se guardan con `diagnostics::record_error`.
-- Respeta los límites existentes (tiempos de espera, paginación de 500, pools, solo `known_hosts` para SSH, importación `.sql` de hasta 50 MB) o actualiza la documentación si cambian.
-- Añade pruebas unitarias para la lógica nueva (clasificación de errores, redacción, canales, consultas) y ejecuta Clippy sin advertencias.
+- Respeta los límites existentes (tiempos de espera, tamaño de página configurable 100/500/1000/5000 con 500 por defecto, pools, solo `known_hosts` para SSH, importación `.sql` de hasta 50 MB) o actualiza la documentación si cambian.
+- Añade pruebas unitarias para la lógica nueva (clasificación de errores, redacción, canales, consultas y consistencia entre páginas) y ejecuta Clippy sin advertencias.
 
 ### Accesibilidad (WCAG 2.1 AA)
 
@@ -106,6 +108,7 @@ Ejecuta antes de enviar un cambio:
 | Clippy (como CI) | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
 | Pruebas Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | Compilar binario | `cargo build --manifest-path src-tauri/Cargo.toml` |
+| Benchmark de paginación (1M filas, SQLite) | `cargo run --manifest-path src-tauri/Cargo.toml --release --example bench_pagination -- sqlite` |
 | Versión del binario | `./src-tauri/target/debug/nautilusdb --version` → `NautilusDB <versión>` |
 | Smoke test | `NAUTILUSDB_SMOKE_TEST=1 ./src-tauri/target/debug/nautilusdb` (sale con código 0) |
 
@@ -120,6 +123,7 @@ En Windows el binario es `src-tauri/target/debug/nautilusdb.exe`. En Linux, el s
 
 - `tests/a11y.spec.ts`: análisis axe (etiquetas `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) sobre inicio, área de trabajo, documentos JSON, error de consulta, diálogos, carga, toast y selector abierto, en tema claro y oscuro. Debe quedar sin violaciones.
 - `tests/interaction.spec.ts`: navegación por teclado del enlace de salto, editor, árbol, pestañas, cuadrícula virtualizada, separador, historial, diálogos y selectores, con comprobaciones de foco.
+- `tests/pagination.spec.ts`: tamaño de página configurable y persistente en **Ajustes**, aviso de límite y navegación entre páginas con los identificadores esperados.
 - `tests/layout.spec.ts`: contraste AA de los tokens en ambos temas, objetivos táctiles mínimos, ventana 800×520 y zoom del 200 % (400×260).
 
 La primera vez ejecuta `npx playwright install chromium` (en CI se usa `--with-deps`). Playwright también arranca con el Chromium instalado si defines `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`; en macOS detecta automáticamente Brave si Playwright no tiene su navegador. Las pruebas no necesitan binario Rust: `tests/mock-tauri.ts` simula los comandos Tauri mediante `page.addInitScript`.
@@ -135,6 +139,7 @@ CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu el job `a11y` (`npm ci`, insta
 - **Errores:** prueba credenciales incorrectas (auth), host/puerto cerrado (red), TLS inválido (ssl), `known_hosts` ausente (ssh), consulta lenta (timeout) y un error de sintaxis (driver); cada uno debe mostrar código y acción localizados.
 - **Ayuda:** `F1` abre la ayuda con atajos, sintaxis por motor y solución de problemas de llavero, SSH y TLS.
 - **Diagnóstico:** exporta desde **Acerca de** y comprueba que el JSON incluye versión, sistema, motores, conexiones recientes y errores, sin contraseñas ni secretos.
+- **Paginación:** cambia el tamaño de página en **Ajustes → Resultados**, recarga la app y ejecuta una consulta con más filas que el tamaño elegido; deben aparecer el aviso de límite, **Siguiente/Anterior** y páginas sin duplicados ni saltos con un `ORDER BY` estable. Para PostgreSQL y MySQL, sigue [docs/pagination-benchmark.md](docs/pagination-benchmark.md) si quieres reproducir el benchmark de 1M de filas.
 - **Llavero y conexiones:** guarda una conexión, reconéctala, borra la contraseña guardada y verifica que el perfil no contiene secretos en `connections.json`.
 
 ## Publicar una versión

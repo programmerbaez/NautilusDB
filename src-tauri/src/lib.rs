@@ -1,10 +1,10 @@
 mod commands;
 mod diagnostics;
-mod drivers;
-mod error;
+pub mod drivers;
+pub mod error;
 mod logging;
-mod profiles;
-mod query;
+pub mod profiles;
+pub mod query;
 mod security;
 mod ssh;
 mod state;

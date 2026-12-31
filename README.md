@@ -7,7 +7,7 @@ Cliente de escritorio open source para PostgreSQL, MariaDB/MySQL, SQLite, MongoD
 - **Llavero del sistema:** las contraseñas y los secretos SSH se guardan en el llavero del SO; nunca en el archivo de perfiles.
 - **Explorador de objetos:** tablas, vistas, colecciones y claves, con filtro, recarga, desconexión y apertura en pestañas.
 - **Editor de consultas:** resaltado por motor, ejecución de la selección o de todo el texto (`Ctrl/Cmd+Enter`) e historial por conexión.
-- **Resultados:** cuadrícula virtualizada o árbol JSON, con paginación de 500 filas o documentos.
+- **Resultados:** cuadrícula virtualizada o árbol JSON, con paginación configurable (100, 500, 1000 o 5000 filas o documentos; 500 por defecto) y `LIMIT/OFFSET` en servidor para consultas SQL `SELECT`.
 - **Importación:** ejecuta scripts `.sql` (hasta 50 MB) en conexiones SQL y abre archivos SQLite existentes como conexión.
 - **Idioma:** español e inglés, con detección del idioma del sistema y selector en **Ajustes** (`Ctrl/Cmd+,`).
 - **Ayuda integrada:** atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts` y TLS (`F1`).
@@ -37,7 +37,7 @@ Los checksums `SHA256SUMS-*.txt` se adjuntan a cada borrador para verificar las 
 3. Abre un objeto o escribe una consulta en el editor y pulsa **Ejecutar** (`Ctrl/Cmd+Enter` ejecuta la selección si existe).
 4. Usa **Historial** para recuperar consultas de la conexión, **Anterior/Siguiente** para paginar y el separador para redimensionar el editor.
 
-La interfaz está disponible en español e inglés. **Ajustes** permite cambiar el tema y el idioma (o seguir el del sistema); **Ayuda** (`F1`) incluye los atajos, la sintaxis de cada motor y una guía de solución de problemas.
+La interfaz está disponible en español e inglés. **Ajustes** permite cambiar el tema, el idioma (o seguir el del sistema) y el tamaño de página de los resultados; cuando hay más resultados se muestra un aviso de límite con la indicación de usar **Siguiente** o cambiar el tamaño. **Ayuda** (`F1`) incluye los atajos, la sintaxis de cada motor y una guía de solución de problemas.
 
 ### Accesibilidad y teclado
 - **Foco:** todos los controles muestran un contorno visible al enfocarse con teclado y el primer `Tab` activa el enlace **Saltar al contenido principal**.
@@ -58,10 +58,10 @@ La interfaz está disponible en español e inglés. **Ajustes** permite cambiar 
 ## Límites conocidos
 - **Tiempos de espera:** consulta 60 s por página; conexión 15 s; SSH 10 s (keepalive cada 30 s); selección de servidor MongoDB 10 s; conexión y respuesta Redis 10 s; adquisición de conexión SQL 10 s.
 - **Conexiones:** PostgreSQL/MariaDB usan un pool de hasta 4 conexiones; SQLite usa una sola conexión. No hay botón para cancelar una consulta en curso ni reconexión automática.
-- **Paginación:** 500 filas o documentos por página. Solo las consultas SQL de una sola sentencia se pueden paginar; al paginar se repite la consulta en modo de solo lectura (transacción `READ ONLY` en PostgreSQL/MariaDB y `PRAGMA query_only` en SQLite). Las consultas con varias sentencias, MongoDB y los comandos Redis no paginables solo devuelven la primera página o fallan al intentar paginar.
+- **Paginación:** tamaño configurable en **Ajustes → Resultados** (100, 500, 1000 o 5000; 500 por defecto, persistido localmente). Las consultas SQL de una sola sentencia `SELECT` se envuelven con `LIMIT/OFFSET` en el servidor; MariaDB/MySQL puede recurrir al recorrido clásico si la tabla derivada no es válida. Las consultas `WITH`, las de varias sentencias y las que no son `SELECT` no se envuelven: solo devuelven la primera página o fallan al intentar paginar. Las páginas mayores que 0 se ejecutan en modo de solo lectura (`READ ONLY` en PostgreSQL/MariaDB y `PRAGMA query_only` en SQLite). MongoDB usa `skip/limit` y Redis recorta en cliente respetando el tamaño configurado. Para recorrer páginas sin duplicados ni saltos usa un `ORDER BY` determinista. Resultados y metodología del benchmark de 1M de filas en [docs/pagination-benchmark.md](docs/pagination-benchmark.md).
 - **Importación `.sql`:** máximo 50 MB y solo en conexiones PostgreSQL, MariaDB/MySQL o SQLite. El script se ejecuta tal cual, sin vista previa ni confirmación por sentencia; si una sentencia falla, las anteriores pueden haber quedado aplicadas según el motor y las transacciones del propio script. Al terminar se intenta revertir una transacción que el script haya dejado abierta. No se importan `.sql` en MongoDB ni Redis.
 - **SQLite:** solo abre archivos existentes (nunca crea una base nueva). Las sentencias de un script se ejecutan con la conexión SQLite única.
-- **MongoDB:** consulta JSON con `collection` obligatoria; usa conexión directa al host indicado y autentica contra `admin` si hay usuario. Devuelve hasta 500 documentos por página y no admite replica sets/SRV ni transacciones.
+- **MongoDB:** consulta JSON con `collection` obligatoria; usa conexión directa al host indicado y autentica contra `admin` si hay usuario. Devuelve hasta el tamaño de página configurado (100, 500, 1000 o 5000; 500 por defecto) documentos por página y no admite replica sets/SRV ni transacciones.
 - **Redis:** `SCAN` se detiene tras 1000 iteraciones o al reunir 500 claves; si hay más, se muestra el aviso «… hay más claves». Los valores binarios se convierten a texto perdiendo bytes no UTF-8. La paginación solo aplica a `LRANGE`, `SMEMBERS`, `ZRANGE`, `HGETALL`, `HKEYS`, `HVALS` y `KEYS`.
 - **Historial:** hasta 200 entradas en total, guardadas sin cifrar en el almacenamiento local de la vista web. Se omiten las consultas que coinciden con patrones de credenciales (`password`, `identified by`, `auth`, `hello`, `config set`), pero es un filtro heurístico: no escribas secretos en el editor.
 - **SSH:** solo acepta servidores presentes en `~/.ssh/known_hosts`; no admite teclado interactivo, agente SSH, 2FA ni añadir huellas desde la app. El modo «Verificar certificado» (`verify-full`) no se puede usar con túnel SSH.
@@ -74,11 +74,11 @@ La interfaz está disponible en español e inglés. **Ajustes** permite cambiar 
 - **Secretos:** las contraseñas de conexión y los secretos SSH se guardan en el llavero del sistema bajo el servicio `io.github.nautilusdb` (Llavero de acceso en macOS, Administrador de credenciales en Windows, GNOME Keyring o KWallet en Linux). El archivo `connections.json` de la carpeta de configuración solo contiene metadatos del perfil (motor, host, puerto, base, usuario, TLS, SSH y, en SQLite, la ruta del archivo). Al borrar una conexión o marcar **Borrar la contraseña guardada** se eliminan las entradas del llavero.
 - **Túnel SSH:** la clave del servidor SSH se comprueba contra `~/.ssh/known_hosts` y las claves desconocidas se rechazan siempre. La clave privada se lee del sistema de archivos local y su passphrase se guarda en el llavero. El host de la base de datos se resuelve desde el servidor SSH.
 - **TLS:** el tráfico usa los modos elegidos por el usuario; la verificación estricta de certificado y nombre solo se aplica con **Verificar certificado** (salvo la restricción con túnel SSH). Las raíces de confianza del sistema se usan cuando el modo valida certificados.
-- **Ejecución de consultas:** el editor ejecuta las sentencias sin pedir confirmación. La paginación repite la consulta en modo de solo lectura para evitar escrituras duplicadas, pero una consulta en la página 1 puede modificar datos. La importación `.sql` pide confirmación una vez y después ejecuta el script completo.
+- **Ejecución de consultas:** el editor ejecuta las sentencias sin pedir confirmación. La paginación repite la consulta (con `LIMIT/OFFSET` cuando es un `SELECT` de una sentencia) en modo de solo lectura para evitar escrituras duplicadas, pero una consulta en la página 1 puede modificar datos. La importación `.sql` pide confirmación una vez y después ejecuta el script completo.
 - **Registros:** el log local se escribe en `logs/nautilus.log` dentro de la carpeta de configuración, en JSON, con rotación de 1 MiB y 3 copias. Se redactan contraseñas, tokens, claves privadas, cadenas de conexión, cabeceras de autorización y campos sensibles antes de escribir; los eventos registran conexiones, duración de consultas y errores sin datos sensibles.
 - **Diagnóstico:** la exportación JSON (`Acerca de` → **Exportar diagnóstico**) incluye versión, sistema, motores, últimas conexiones y errores recientes redactados, además de 100 líneas del log; se guarda donde el usuario elija y conviene revisarlo antes de compartirlo.
 - **Red:** la app no tiene telemetría. Solo abre conexiones a las bases de datos/SSH configuradas y consulta los manifiestos de actualización de GitHub cuando comprueba actualizaciones.
-- **Datos locales:** tema, idioma, tamaño de letra, división del editor, canal de actualización e historial de consultas se guardan en el almacenamiento local de la vista web sin cifrar. No se guardan contraseñas ahí.
+- **Datos locales:** tema, idioma, tamaño de letra, tamaño de página, división del editor, canal de actualización e historial de consultas se guardan en el almacenamiento local de la vista web sin cifrar. No se guardan contraseñas ahí.
 - **Distribución:** los artefactos de actualización se firman con la clave del proyecto y la app rechaza cualquiera cuya firma no coincida con `plugins.updater.pubkey`. Los instaladores se firman y notarizan en CI cuando existen las credenciales (`APPLE_*`, `WINDOWS_*`); si faltan, el pipeline falla salvo que se defina explícitamente `ALLOW_UNSIGNED_RELEASE=true`.
 
 ## Actualizaciones
@@ -102,6 +102,9 @@ Requisitos y comandos básicos: consulta [CONTRIBUTING.md](CONTRIBUTING.md).
     npm run test:a11y
     cargo test --manifest-path src-tauri/Cargo.toml
     cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+    cargo run --manifest-path src-tauri/Cargo.toml --release --example bench_pagination -- sqlite
+
+El benchmark de paginación con 1M de filas admite `sqlite`, `postgres`, `mysql` o `all`; las variables de conexión y los resultados medidos están en [docs/pagination-benchmark.md](docs/pagination-benchmark.md).
 
 Las pruebas de interfaz usan Playwright con Chromium y `@axe-core/playwright`; la primera vez instala el navegador con `npx playwright install chromium`. En macOS también se puede usar un navegador Chromium instalado indicando `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. CI las ejecuta en el job `a11y` y publica el informe como artefacto.
 

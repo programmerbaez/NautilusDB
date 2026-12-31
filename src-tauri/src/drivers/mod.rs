@@ -27,12 +27,19 @@ pub struct DbObject {
 pub trait DatabaseDriver: Send + Sync {
     async fn ping(&self) -> Result<()>;
     async fn list_objects(&self) -> Result<Vec<DbObject>>;
-    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult>;
+    async fn execute_query(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Result<QueryResult>;
     /// Consulta inicial al abrir un objeto del explorador.
     async fn default_query(&self, schema: &str, name: &str) -> Result<String>;
     /// Ejecuta un script con varias sentencias y devuelve las filas afectadas.
     async fn run_script(&self, _script: &str) -> Result<u64> {
-        Err(AppError::Invalid("Este motor no importa archivos .sql.".into()))
+        Err(AppError::Invalid(
+            "Este motor no importa archivos .sql.".into(),
+        ))
     }
     async fn disconnect(&self);
 }
@@ -68,7 +75,10 @@ pub async fn connect(
         .await
         .map_err(|_| AppError::Timeout("Tiempo de conexión agotado tras 15 segundos.".into()))??;
     Ok(match tunnel {
-        Some(tunnel) => Arc::new(Tunneled { driver, _tunnel: tunnel }),
+        Some(tunnel) => Arc::new(Tunneled {
+            driver,
+            _tunnel: tunnel,
+        }),
         None => driver,
     })
 }
@@ -87,8 +97,13 @@ impl DatabaseDriver for Tunneled {
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
         self.driver.list_objects().await
     }
-    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
-        self.driver.execute_query(query, page).await
+    async fn execute_query(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Result<QueryResult> {
+        self.driver.execute_query(query, page, page_size).await
     }
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
         self.driver.default_query(schema, name).await

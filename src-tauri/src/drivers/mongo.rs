@@ -2,19 +2,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
 use mongodb::{
     bson::{doc, Bson, Document},
     options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
     Client,
 };
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
-    query::{safe_numbers, QueryResult, PAGE_SIZE},
+    query::{safe_numbers, QueryResult},
 };
 
 #[derive(Deserialize)]
@@ -78,7 +78,11 @@ impl MongoDriver {
 #[async_trait]
 impl DatabaseDriver for MongoDriver {
     async fn ping(&self) -> Result<()> {
-        let name = if self.database.is_empty() { "admin" } else { &self.database };
+        let name = if self.database.is_empty() {
+            "admin"
+        } else {
+            &self.database
+        };
         self.client
             .database(name)
             .run_command(doc! { "ping": 1 })
@@ -114,12 +118,19 @@ impl DatabaseDriver for MongoDriver {
         Ok(objects)
     }
 
-    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
+    async fn execute_query(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Result<QueryResult> {
         let find: Find = serde_json::from_str(query)
             .map_err(|e| AppError::Invalid(format!("JSON no válido: {e}")))?;
         let database = find.database.unwrap_or_else(|| self.database.clone());
         if database.is_empty() {
-            return Err(AppError::Invalid("Indica \"database\" en la consulta.".into()));
+            return Err(AppError::Invalid(
+                "Indica \"database\" en la consulta.".into(),
+            ));
         }
         let cursor = self
             .client
@@ -128,18 +139,21 @@ impl DatabaseDriver for MongoDriver {
             .find(document(find.filter)?)
             .sort(document(find.sort)?)
             .projection(document(find.projection)?)
-            .skip(page.saturating_mul(PAGE_SIZE) as u64)
-            .limit(PAGE_SIZE as i64 + 1)
+            .skip(page.saturating_mul(page_size) as u64)
+            .limit(page_size as i64 + 1)
             .await
             .map_err(failed)?;
         let found: Vec<Document> = cursor.try_collect().await.map_err(failed)?;
-        let has_more = found.len() > PAGE_SIZE;
+        let has_more = found.len() > page_size;
         let documents = found
             .into_iter()
-            .take(PAGE_SIZE)
+            .take(page_size)
             .map(|d| safe_numbers(Bson::Document(d).into_relaxed_extjson()))
             .collect();
-        Ok(QueryResult::Documents { documents, has_more })
+        Ok(QueryResult::Documents {
+            documents,
+            has_more,
+        })
     }
 
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {

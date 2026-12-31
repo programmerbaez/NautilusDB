@@ -2,6 +2,7 @@ export interface MockOptions {
   delays?: Record<string, number>;
   openPath?: string | null;
   savePath?: string | null;
+  totalRows?: number;
 }
 
 /**
@@ -94,8 +95,12 @@ export function mockTauri(options: MockOptions = {}) {
           return { type: 'table', columns: [], rows: [], affected: 3, hasMore: false };
         }
         const page = Number(args.page ?? 0);
-        const rows = Array.from({ length: 150 }, (_, i) => {
-          const id = page * 150 + i + 1;
+        const pageSize = Number(args.pageSize ?? 500);
+        const total = options.totalRows ?? 150;
+        const offset = page * pageSize;
+        const count = Math.max(0, Math.min(pageSize, total - offset));
+        const rows = Array.from({ length: count }, (_, i) => {
+          const id = offset + i + 1;
           return [
             String(id),
             ['Ana', 'Luis', 'Marta'][i % 3],
@@ -109,7 +114,7 @@ export function mockTauri(options: MockOptions = {}) {
           columns: ['id', 'cliente', 'estado', 'total', 'notas'],
           rows,
           affected: 0,
-          hasMore: page === 0
+          hasMore: offset + rows.length < total
         };
       }
       case 'save_profile': {

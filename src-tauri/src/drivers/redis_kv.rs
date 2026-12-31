@@ -1,23 +1,32 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
 use redis::{
-    aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionAddr,
-    IntoConnectionInfo, RedisConnectionInfo, Value as Reply,
+    aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionAddr, IntoConnectionInfo,
+    RedisConnectionInfo, Value as Reply,
 };
+use serde_json::{json, Value};
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
-    query::{safe_numbers, QueryResult, PAGE_SIZE},
+    query::{safe_numbers, QueryResult},
 };
 
 /// Comandos que se pueden repetir sin efectos para pasar de página.
-const READS: [&str; 7] = ["LRANGE", "SMEMBERS", "ZRANGE", "HGETALL", "HKEYS", "HVALS", "KEYS"];
+const READS: [&str; 7] = [
+    "LRANGE", "SMEMBERS", "ZRANGE", "HGETALL", "HKEYS", "HVALS", "KEYS",
+];
 const BLOCKING: [&str; 8] = [
-    "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "MONITOR", "BLPOP", "BRPOP", "BLMOVE", "SELECT",
+    "SUBSCRIBE",
+    "PSUBSCRIBE",
+    "SSUBSCRIBE",
+    "MONITOR",
+    "BLPOP",
+    "BRPOP",
+    "BLMOVE",
+    "SELECT",
 ];
 
 /// Separa argumentos respetando comillas simples y dobles.
@@ -94,7 +103,10 @@ impl RedisDriver {
         if let Some(password) = password {
             auth = auth.set_password(password);
         }
-        let info = address.into_connection_info().map_err(failed)?.set_redis_settings(auth);
+        let info = address
+            .into_connection_info()
+            .map_err(failed)?
+            .set_redis_settings(auth);
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(Duration::from_secs(10)))
             .set_response_timeout(Some(Duration::from_secs(10)));
@@ -129,7 +141,11 @@ impl DatabaseDriver for RedisDriver {
                 .query_async(&mut connection)
                 .await
                 .map_err(failed)?;
-            keys.extend(batch.iter().map(|k| String::from_utf8_lossy(k).into_owned()));
+            keys.extend(
+                batch
+                    .iter()
+                    .map(|k| String::from_utf8_lossy(k).into_owned()),
+            );
             cursor = next;
             if cursor == 0 || keys.len() >= MAX_KEYS {
                 break;
@@ -153,14 +169,21 @@ impl DatabaseDriver for RedisDriver {
         Ok(objects)
     }
 
-    async fn execute_query(&self, query: &str, page: usize) -> Result<QueryResult> {
+    async fn execute_query(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Result<QueryResult> {
         let args = split(query)?;
         let Some((name, rest)) = args.split_first() else {
             return Err(AppError::Invalid("Escribe un comando.".into()));
         };
         let name = name.to_uppercase();
         if BLOCKING.contains(&name.as_str()) {
-            return Err(AppError::Invalid(format!("{name} no está permitido en el editor.")));
+            return Err(AppError::Invalid(format!(
+                "{name} no está permitido en el editor."
+            )));
         }
         let pageable = READS.contains(&name.as_str());
         if page > 0 && !pageable {
@@ -175,14 +198,17 @@ impl DatabaseDriver for RedisDriver {
             Value::Array(items) => items,
             single => vec![single],
         };
-        let start = page.saturating_mul(PAGE_SIZE).min(items.len());
-        let has_more = pageable && items.len() > start + PAGE_SIZE;
+        let start = page.saturating_mul(page_size).min(items.len());
+        let has_more = pageable && items.len() > start + page_size;
         let documents = items
             .drain(start..)
-            .take(PAGE_SIZE)
+            .take(page_size)
             .map(safe_numbers)
             .collect();
-        Ok(QueryResult::Documents { documents, has_more })
+        Ok(QueryResult::Documents {
+            documents,
+            has_more,
+        })
     }
 
     async fn default_query(&self, _schema: &str, name: &str) -> Result<String> {

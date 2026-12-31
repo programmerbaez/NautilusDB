@@ -7,7 +7,7 @@ use crate::{
     drivers::DatabaseDriver,
     error::{AppError, Result},
     log_event,
-    query::QueryResult,
+    query::{valid_page_size, QueryResult},
     state::AppState,
 };
 
@@ -27,13 +27,22 @@ pub async fn execute_query(
     id: String,
     query: String,
     page: usize,
+    page_size: usize,
 ) -> Result<QueryResult> {
     let started = Instant::now();
     let result: Result<QueryResult> = async {
+        if !valid_page_size(page_size) {
+            return Err(AppError::Invalid(
+                "Tamaño de página no válido (100, 500, 1000 o 5000).".into(),
+            ));
+        }
         let driver = driver(&state, &id).await?;
-        tokio::time::timeout(Duration::from_secs(60), driver.execute_query(&query, page))
-            .await
-            .map_err(|_| AppError::Timeout("La consulta superó los 60 segundos.".into()))?
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            driver.execute_query(&query, page, page_size),
+        )
+        .await
+        .map_err(|_| AppError::Timeout("La consulta superó los 60 segundos.".into()))?
     }
     .await;
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -43,6 +52,8 @@ pub async fn execute_query(
             "query_executed",
             "profile_id" => id,
             "duration_ms" => duration_ms,
+            "page" => page,
+            "page_size" => page_size,
             "ok" => true,
             "rows" => rows.len(),
             "affected" => affected,
@@ -52,6 +63,8 @@ pub async fn execute_query(
             "query_executed",
             "profile_id" => id,
             "duration_ms" => duration_ms,
+            "page" => page,
+            "page_size" => page_size,
             "ok" => true,
             "documents" => documents.len(),
         ),
@@ -61,6 +74,8 @@ pub async fn execute_query(
                 "query_failed",
                 "profile_id" => id,
                 "duration_ms" => duration_ms,
+                "page" => page,
+                "page_size" => page_size,
                 "ok" => false,
                 "code" => error.code().as_str(),
             );

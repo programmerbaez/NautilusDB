@@ -69,37 +69,50 @@
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div role="region" aria-label={t('workspace.resultsAria')} tabindex="0" aria-busy={tab.busy}
-    class="min-h-0 overflow-auto">
+    class="flex min-h-0 flex-col overflow-hidden">
     {#if showHistory}
-      <ul id="history-panel" class="grid gap-0.5 p-2">
-        {#each entries as h (h.at + h.query)}
-          <li><button type="button" class="min-h-8 w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"
-            title={new Date(h.at).toLocaleString()} onclick={() => useHistory(h.query)}>{h.query}</button></li>
-        {:else}
-          <li><EmptyState text={t('workspace.noHistory')} class="p-2" /></li>
-        {/each}
-      </ul>
-      {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
+      <div class="min-h-0 flex-1 overflow-auto">
+        <ul id="history-panel" class="grid gap-0.5 p-2">
+          {#each entries as h (h.at + h.query)}
+            <li><button type="button" class="min-h-8 w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"
+              title={new Date(h.at).toLocaleString()} onclick={() => useHistory(h.query)}>{h.query}</button></li>
+          {:else}
+            <li><EmptyState text={t('workspace.noHistory')} class="p-2" /></li>
+          {/each}
+        </ul>
+        {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
+      </div>
     {:else}
     {#if tab.error}<div class="p-3"><AlertMessage message={errorMessage(tab.error)} /></div>{/if}
     {#if tab.busy}
-      <div class="p-3"><Spinner label={t('workspace.running')} /></div>
-    {:else if tab.result?.type === 'table'}
-      {#if tab.result.columns.length}
-        {#key tab.result}<DataGrid columns={tab.result.columns} rows={tab.result.rows} />{/key}
-      {:else}
-        <EmptyState text={t('workspace.noRows', { affected: tab.result.affected })} class="p-3" />
-      {/if}
+      <div class="min-h-0 flex-1 overflow-auto p-3"><Spinner label={t('workspace.running')} /></div>
     {:else if tab.result}
-      <div class="p-3">
-        {#key tab.result}
-          {#each tab.result.documents as document, i (i)}
-            <JsonTree name={String(tab.page * 500 + i + 1)} value={document} open={tab.result.documents.length === 1} />
-          {:else}
-            <EmptyState text={t('workspace.noResults')} />
-          {/each}
-        {/key}
-      </div>
+      {#if tab.result.hasMore}
+        <p role="status" class="border-b border-line bg-panel px-3 py-1.5 text-muted">
+          {t('workspace.limitNotice', { limit: tab.pageSize })}
+        </p>
+      {/if}
+      {#if tab.result.type === 'table'}
+        {#if tab.result.columns.length}
+          <div class="min-h-0 flex-1">
+            {#key tab.result}<DataGrid columns={tab.result.columns} rows={tab.result.rows} />{/key}
+          </div>
+        {:else}
+          <div class="min-h-0 flex-1 overflow-auto">
+            <EmptyState text={t('workspace.noRows', { affected: tab.result.affected })} class="p-3" />
+          </div>
+        {/if}
+      {:else}
+        <div class="min-h-0 flex-1 overflow-auto p-3">
+          {#key tab.result}
+            {#each tab.result.documents as document, i (i)}
+              <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
+            {:else}
+              <EmptyState text={t('workspace.noResults')} />
+            {/each}
+          {/key}
+        </div>
+      {/if}
     {/if}
     {/if}
   </div>

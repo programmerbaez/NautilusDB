@@ -91,6 +91,13 @@ test('notificación tras eliminar una conexión', async ({ page }) => {
   await expectAccessible(page, 'notificación de conexión eliminada');
 });
 
+test('área de trabajo con aviso de límite de página', async ({ page }) => {
+  await openApp(page, { mock: { totalRows: 1000 } });
+  await openWorkspace(page);
+  await expect(page.getByRole('status').filter({ hasText: 'primeros 500 resultados' })).toBeVisible();
+  await expectAccessible(page, 'área de trabajo con aviso de límite');
+});
+
 test('selector desplegable abierto', async ({ page }) => {
   await openApp(page, {});
   const trigger = page.getByRole('button', { name: 'Tema: Sistema' });

@@ -16,6 +16,10 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Traducción de los mensajes de error del backend mediante códigos estables, títulos y acciones localizados y traducción del detalle técnico.
 - Ayuda integrada (`F1`) con atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts`, TLS y diagnóstico.
 - Guía de contribución (`CONTRIBUTING.md`) con entorno de desarrollo, convenciones de i18n, pruebas y proceso de publicación.
+- Tamaño de página configurable (100, 500, 1000 o 5000; 500 por defecto) en **Ajustes → Resultados**, persistido en almacenamiento local.
+- Paginación SQL en servidor con `LIMIT/OFFSET` para consultas `SELECT` de una sentencia, aviso de límite cuando hay más resultados y soporte del tamaño configurado en MongoDB y Redis.
+- Benchmark reproducible con 1M de filas para SQLite, PostgreSQL y MySQL/MariaDB (`src-tauri/examples/bench_pagination.rs`) y resultados documentados en `docs/pagination-benchmark.md`.
+- Pruebas Rust de consistencia entre páginas (sin duplicados ni saltos) y pruebas Playwright de configuración persistente, aviso de límite y navegación.
 
 ### Cambiado
 
@@ -26,12 +30,15 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Todos los textos visibles de la interfaz, incluidos `aria-label`, `title`, `placeholder` y `alt`, usan el catálogo i18n.
 - Los errores y el estado de las actualizaciones se guardan sin traducir para que un cambio de idioma actualice la interfaz sin recargar.
 - Los errores serializados del backend incluyen `detail` sin prefijo ni acción para permitir su localización en el frontend.
+- La paginación SQL deja de reenviar y descartar filas en cliente para consultas `SELECT` de una sentencia; mantiene el modo de solo lectura en páginas mayores que 0 y conserva el recorrido clásico para consultas no envolventes o rechazadas por el motor.
+- La ayuda integrada y los límites documentados describen la paginación configurable y el aviso de límite.
 
 ### Documentación
 
 - `README.md` reescrito con todas las funciones, límites conocidos, modelo de seguridad, accesibilidad y teclado, actualizaciones y guía de desarrollo.
-- `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe y el job `a11y` de CI.
-- `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, ayuda y documentación.
+- `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe, el job `a11y` de CI y el benchmark de paginación.
+- `docs/pagination-benchmark.md` con metodología, resultados medidos y reproducción del benchmark de paginación.
+- `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, paginación, rendimiento, ayuda y documentación.
 
 ## [0.1.0] - 2026-12-30
 
