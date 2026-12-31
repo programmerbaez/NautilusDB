@@ -45,6 +45,32 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --test redis_integration -- --nocapture
+  mongodb-integration:
+    runs-on: ubuntu-22.04
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      NAUTILUSDB_MONGO_TEST: 1
+      NAUTILUSDB_MONGO_HOST: 127.0.0.1
+      NAUTILUSDB_MONGO_PORT: 27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --test mongo_integration -- --nocapture
   check:
     strategy:
       fail-fast: false

@@ -8,13 +8,16 @@
   import { tags } from '@lezer/highlight';
   import { basicSetup, EditorView } from 'codemirror';
   import { t } from '$lib/i18n';
+  import { MONGO_HELP } from '$lib/mongo/commands';
   import { REDIS_HELP } from '$lib/redis/commands';
   import type { Tab } from '$lib/stores/session.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
 
   let { tab, run }: { tab: Tab; run: () => void } = $props();
   let view: EditorView | undefined;
-  let helpOpen = $state(false);
+  let helpOpen = $state(
+    untrack(() => tab.profile.engine === 'mongodb' && tab.title.includes('.'))
+  );
   const aria = new Compartment();
   const wrap = new Compartment();
   const indent = new Compartment();
@@ -79,6 +82,8 @@
           })
         ]
       });
+      // CodeMirror fija tabindex=-1 en el scroller; con contenido desbordado debe ser enfocable por teclado.
+      view.scrollDOM.tabIndex = 0;
       return () => {
         view?.destroy();
         view = undefined;
@@ -123,6 +128,25 @@
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="btn font-mono text-xs" onclick={() => useExample(item.example)}>
               {item.example}
+            </button>
+            <span class="min-w-0 text-muted">{t(item.summaryKey)}</span>
+          </div>
+        {/each}
+      </div>
+    </details>
+  {:else if tab.profile.engine === 'mongodb'}
+    <details bind:open={helpOpen} class="shrink-0 border-b border-line bg-panel px-2 py-1 text-xs">
+      <summary class="min-h-8 cursor-pointer py-1 select-none">
+        <span class="font-medium">{t('mongo.helpTitle')}</span>
+        <span class="text-muted"> · {t('mongo.helpCommands')}</span>
+      </summary>
+      <div class="grid max-h-48 gap-1 overflow-auto py-1">
+        <p class="text-muted">{t('mongo.helpHint')}</p>
+        {#each MONGO_HELP as item (item.operation)}
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn font-mono text-xs" title={item.template}
+              onclick={() => useExample(item.template)}>
+              {item.operation}
             </button>
             <span class="min-w-0 text-muted">{t(item.summaryKey)}</span>
           </div>

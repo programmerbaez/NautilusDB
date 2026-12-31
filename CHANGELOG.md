@@ -58,6 +58,10 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Pruebas Playwright de catálogo Redis de más de 500 claves, búsqueda incremental, visualización por tipo, selector de base, confirmación y rechazo de escrituras, ayuda del editor, y pruebas puras de parsers y comandos Redis.
 - Pruebas de integración Rust contra Redis real (`src-tauri/tests/redis_integration.rs`) para `SCAN` paginado y búsqueda con más de 500 claves, tipos de clave, escritura y edición, rechazo de comandos bloqueantes y `SELECT`, cambio de base con `SELECT` seguro y limpieza de claves; se ejecutan en el nuevo job `redis-integration` de CI con un servicio Redis 7.
 
+- MongoDB: formato de consulta ampliado con `operation` opcional (`find`, `aggregate`, `countDocuments`, `distinct`, `insertOne`, `updateMany` y `deleteMany`), `database` por consulta con respaldo en la base del perfil, validación clara de colección, base, campos y operadores, y rechazo de escrituras en perfiles de solo lectura.
+- MongoDB: resultados adecuados por operación (documentos paginados para `find` y `aggregate`, tablas para `countDocuments` y `distinct`, filas afectadas para `insertOne`/`updateMany`/`deleteMany`) y panel de ayuda en el editor con plantillas insertables al abrir una colección.
+- Pruebas unitarias Rust de validación MongoDB, pruebas Playwright de ayuda, plantillas, operaciones y resultados, y pruebas de integración Rust (`src-tauri/tests/mongo_integration.rs`) con un servicio MongoDB 7 en el nuevo job `mongodb-integration` de CI.
+
 ### Cambiado
 
 - Paleta de ambos temas ajustada para cumplir contraste AA (texto ≥ 4.5:1, controles ≥ 3:1) y controles ampliados (32 px de alto y 24 px de objetivo táctil mínimo, separador de 24 px).
@@ -80,6 +84,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `CHANGELOG.md` actualizado con la edición de datos y sus pruebas.
 - `CHANGELOG.md` actualizado con el catálogo Redis paginado, la visualización por tipo, el selector de base, la confirmación de escritura, la ayuda del editor y sus pruebas e integración con Redis real.
 - `README.md` actualizado para retirar el antiguo corte de 500 claves y documentar `SCAN` paginado, la búsqueda incremental, el selector de base, la visualización por tipo, la confirmación de comandos de escritura, los comandos bloqueantes y la ayuda del editor Redis.
+- `README.md` actualizado con la sintaxis MongoDB ampliada, la base por consulta, la paginación de agregaciones y las operaciones de escritura desde el editor.
+- El editor de MongoDB muestra la ayuda expandida al abrir una colección y las plantillas reemplazan la consulta; el scroller de CodeMirror es enfocable por teclado cuando el contenido se desborda.
 
 ### Documentación
 

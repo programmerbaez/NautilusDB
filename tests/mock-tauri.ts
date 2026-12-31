@@ -140,10 +140,14 @@ export function mockTauri(options: MockOptions = {}) {
   let currentProfiles = [...profiles];
   let ordersRows: any[][] | null = null;
   let nextOrderId = 0;
-  let mongoDocs: Record<string, any>[] = [
-    { _id: 'p1', cliente: 'Ana', total: 12.5, estado: 'pendiente' },
-    { _id: 'p2', cliente: 'Luis', total: 20, estado: null }
-  ];
+  const mongoDbs: Record<string, Record<string, Record<string, any>[]>> = {
+    shop: {
+      pedidos: [
+        { _id: 'p1', cliente: 'Ana', total: 12.5, estado: 'pendiente' },
+        { _id: 'p2', cliente: 'Luis', total: 20, estado: null }
+      ]
+    }
+  };
   let mongoSeq = 2;
 
   interface MockRedisDb {
@@ -235,6 +239,462 @@ export function mockTauri(options: MockOptions = {}) {
 
   function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value));
+  }
+
+  const MONGO_OPERATIONS = [
+    'find',
+    'aggregate',
+    'countDocuments',
+    'distinct',
+    'insertOne',
+    'updateMany',
+    'deleteMany'
+  ];
+  const MONGO_FIELDS = [
+    'operation',
+    'database',
+    'collection',
+    'filter',
+    'sort',
+    'projection',
+    'pipeline',
+    'field',
+    'document',
+    'update'
+  ];
+  const MONGO_ALLOWED: Record<string, string[]> = {
+    find: ['operation', 'database', 'collection', 'filter', 'sort', 'projection'],
+    aggregate: ['operation', 'database', 'collection', 'pipeline'],
+    countDocuments: ['operation', 'database', 'collection', 'filter'],
+    distinct: ['operation', 'database', 'collection', 'filter', 'field'],
+    insertOne: ['operation', 'database', 'collection', 'document'],
+    updateMany: ['operation', 'database', 'collection', 'filter', 'update'],
+    deleteMany: ['operation', 'database', 'collection', 'filter']
+  };
+
+  function mongoInvalid(message: string): never {
+    throw { code: 'invalid', message, action: '', detail: '' };
+  }
+
+  function mongoDocs(database: string, collection: string): Record<string, any>[] {
+    return mongoDbs[database]?.[collection] ?? [];
+  }
+
+  function mongoWritableDocs(database: string, collection: string): Record<string, any>[] {
+    const db = (mongoDbs[database] ??= {});
+    return (db[collection] ??= []);
+  }
+
+  function mongoField(document: any, path: string): any {
+    let current = document;
+    for (const part of path.split('.')) {
+      if (current === null || current === undefined || typeof current !== 'object') return undefined;
+      current = current[part];
+    }
+    return current;
+  }
+
+  function mongoEquals(a: any, b: any): boolean {
+    return JSON.stringify(a) === JSON.stringify(b) || a === b;
+  }
+
+  function mongoMatches(document: any, filter: any): boolean {
+    if (!filter || typeof filter !== 'object') return true;
+    return Object.entries(filter).every(([key, condition]) => {
+      if (key === '$and') {
+        return Array.isArray(condition) && condition.every((item) => mongoMatches(document, item));
+      }
+      if (key === '$or') {
+        return Array.isArray(condition) && condition.some((item) => mongoMatches(document, item));
+      }
+      if (key === '$nor') {
+        return Array.isArray(condition) && !condition.some((item) => mongoMatches(document, item));
+      }
+      const value = mongoField(document, key);
+      if (
+        condition &&
+        typeof condition === 'object' &&
+        !Array.isArray(condition) &&
+        Object.keys(condition).some((name) => name.startsWith('$'))
+      ) {
+        return Object.entries(condition).every(([operator, target]) => {
+          if (operator === '$gt') return value !== null && value !== undefined && value > (target as any);
+          if (operator === '$gte') return value !== null && value !== undefined && value >= (target as any);
+          if (operator === '$lt') return value !== null && value !== undefined && value < (target as any);
+          if (operator === '$lte') return value !== null && value !== undefined && value <= (target as any);
+          if (operator === '$ne') return !mongoEquals(value, target);
+          if (operator === '$in') {
+            return Array.isArray(target) && target.some((item) => mongoEquals(value, item));
+          }
+          if (operator === '$nin') {
+            return Array.isArray(target) && !target.some((item) => mongoEquals(value, item));
+          }
+          if (operator === '$exists') return target ? value !== undefined : value === undefined;
+          if (operator === '$regex') return new RegExp(String(target)).test(String(value ?? ''));
+          return true;
+        });
+      }
+      return mongoEquals(value, condition);
+    });
+  }
+
+  function mongoSortDocs(docs: Record<string, any>[], sort: any): Record<string, any>[] {
+    if (!sort || typeof sort !== 'object') return [...docs];
+    const entries = Object.entries(sort);
+    if (!entries.length) return [...docs];
+    return [...docs].sort((a, b) => {
+      for (const [field, direction] of entries) {
+        const left = mongoField(a, field);
+        const right = mongoField(b, field);
+        if (left === right) continue;
+        if (left === null || left === undefined) return 1;
+        if (right === null || right === undefined) return -1;
+        if (left < right) return Number(direction) < 0 ? 1 : -1;
+        if (left > right) return Number(direction) < 0 ? -1 : 1;
+      }
+      return 0;
+    });
+  }
+
+  function mongoProject(document: Record<string, any>, projection: any): Record<string, any> {
+    if (!projection || typeof projection !== 'object') return clone(document);
+    const entries = Object.entries(projection);
+    if (!entries.length) return clone(document);
+    const includes = entries
+      .filter(([field, value]) => field !== '_id' && Boolean(value))
+      .map(([field]) => field);
+    if (includes.length) {
+      const out: Record<string, any> = {};
+      for (const field of includes) {
+        const value = mongoField(document, field);
+        if (value !== undefined) out[field] = clone(value);
+      }
+      if (projection._id !== 0 && document._id !== undefined) out._id = clone(document._id);
+      return out;
+    }
+    const out = clone(document);
+    for (const [field, value] of entries) {
+      if (!value) delete out[field];
+    }
+    return out;
+  }
+
+  function mongoExpression(document: Record<string, any>, expression: any): any {
+    if (typeof expression === 'string' && expression.startsWith('$')) {
+      return mongoField(document, expression.slice(1));
+    }
+    if (expression && typeof expression === 'object' && !Array.isArray(expression)) {
+      const out: Record<string, any> = {};
+      for (const [key, value] of Object.entries(expression)) {
+        out[key] = mongoExpression(document, value);
+      }
+      return out;
+    }
+    return expression;
+  }
+
+  function mongoAggregate(
+    docs: Record<string, any>[],
+    pipeline: any[]
+  ): Record<string, any>[] {
+    let result = clone(docs);
+    for (const stage of pipeline) {
+      if (!stage || typeof stage !== 'object' || Array.isArray(stage)) {
+        mongoInvalid('Cada etapa del pipeline debe ser un objeto JSON.');
+      }
+      const entries = Object.entries(stage);
+      if (!entries.length) continue;
+      const [operator, argument] = entries[0];
+      if (operator === '$match') {
+        result = result.filter((document) => mongoMatches(document, argument));
+      } else if (operator === '$sort') {
+        result = mongoSortDocs(result, argument);
+      } else if (operator === '$skip') {
+        result = result.slice(Math.max(0, Number(argument) || 0));
+      } else if (operator === '$limit') {
+        result = result.slice(0, Math.max(0, Number(argument) || 0));
+      } else if (operator === '$project') {
+        result = result.map((document) => mongoProject(document, argument));
+      } else if (operator === '$count') {
+        result = [{ [String(argument || 'count')]: result.length }];
+      } else if (operator === '$group') {
+        const spec = (argument ?? {}) as Record<string, any>;
+        const idExpression = spec._id;
+        const groups = new Map<string, { id: any; rows: Record<string, any>[] }>();
+        for (const document of result) {
+          const id = mongoExpression(document, idExpression);
+          const key = JSON.stringify(id ?? null);
+          const group = groups.get(key) ?? { id: clone(id ?? null), rows: [] };
+          group.rows.push(document);
+          groups.set(key, group);
+        }
+        result = [...groups.values()].map((group) => {
+          const out: Record<string, any> = { _id: group.id };
+          for (const [field, value] of Object.entries(spec)) {
+            if (field === '_id' || !value || typeof value !== 'object') continue;
+            const operation = Object.keys(value)[0];
+            const expression = (value as Record<string, any>)[operation];
+            if (operation === '$sum') {
+              out[field] =
+                expression === 1
+                  ? group.rows.length
+                  : group.rows.reduce(
+                      (total, row) => total + Number(mongoExpression(row, expression) ?? 0),
+                      0
+                    );
+            } else if (operation === '$avg') {
+              const values = group.rows
+                .map((row) => Number(mongoExpression(row, expression)))
+                .filter((value) => Number.isFinite(value));
+              out[field] =
+                values.length > 0
+                  ? values.reduce((total, value) => total + value, 0) / values.length
+                  : null;
+            } else if (operation === '$push') {
+              out[field] = group.rows.map((row) => {
+                if (expression === '$$ROOT') return clone(row);
+                return clone(mongoExpression(row, expression));
+              });
+            } else if (operation === '$count') {
+              out[field] = group.rows.length;
+            }
+          }
+          return out;
+        });
+      } else {
+        mongoInvalid(`Etapa de agregación no simulada: ${operator}`);
+      }
+    }
+    return result;
+  }
+
+  function mongoCell(value: any): any {
+    if (value === null || value === undefined) return { kind: 'null' };
+    if (typeof value === 'boolean') return { kind: 'bool', value };
+    if (typeof value === 'number') return { kind: 'number', value: String(value) };
+    if (typeof value === 'string') return { kind: 'text', value };
+    return { kind: 'json', value: JSON.stringify(value) };
+  }
+
+  function mongoTableAffected(affected: number) {
+    return { type: 'table', columns: [], rows: [], affected, hasMore: false, edit: null };
+  }
+
+  function parseMongoQuery(query: string): Record<string, any> {
+    let parsed: any;
+    try {
+      parsed = JSON.parse(query);
+    } catch (error) {
+      mongoInvalid(`JSON no válido: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      mongoInvalid('La consulta MongoDB debe ser un objeto JSON.');
+    }
+    const rawOperation = parsed.operation;
+    let operation = 'find';
+    if (rawOperation !== undefined && rawOperation !== null) {
+      if (typeof rawOperation !== 'string') {
+        mongoInvalid('La operación MongoDB debe ser texto.');
+      }
+      operation =
+        MONGO_OPERATIONS.find(
+          (candidate) => candidate.toLowerCase() === rawOperation.toLowerCase()
+        ) ?? '';
+      if (!operation) {
+        mongoInvalid(
+          `Operación MongoDB no admitida: "${rawOperation}". Usa find, aggregate, countDocuments, distinct, insertOne, updateMany o deleteMany.`
+        );
+      }
+    }
+    const allowed = MONGO_ALLOWED[operation];
+    for (const key of Object.keys(parsed)) {
+      if (!MONGO_FIELDS.includes(key)) {
+        mongoInvalid(`Campo no admitido en la consulta MongoDB: "${key}".`);
+      }
+      if (!allowed.includes(key)) {
+        mongoInvalid(`El campo "${key}" no se usa con la operación ${operation}.`);
+      }
+    }
+    return { ...parsed, operation };
+  }
+
+  function runMockMongoQuery(query: string, args: Record<string, any>, profileId: string) {
+    const parsed = parseMongoQuery(query);
+    const operation = parsed.operation as string;
+    const profile = currentProfiles.find((item) => item.id === profileId);
+    if (parsed.database !== undefined && parsed.database !== null && typeof parsed.database !== 'string') {
+      mongoInvalid('El campo "database" debe ser texto.');
+    }
+    const database =
+      typeof parsed.database === 'string' && parsed.database.trim()
+        ? parsed.database.trim()
+        : String(profile?.database ?? '');
+    if (!database) mongoInvalid('Indica "database" en la consulta.');
+    if (parsed.collection === undefined || parsed.collection === null) {
+      mongoInvalid('Indica "collection" en la consulta.');
+    }
+    if (typeof parsed.collection !== 'string') {
+      mongoInvalid('El campo "collection" debe ser texto.');
+    }
+    const collection = parsed.collection.trim();
+    if (!collection) mongoInvalid('Indica "collection" en la consulta.');
+
+    const documentField = (field: string, invalidMessage: string): Record<string, any> | null => {
+      const value = parsed[field];
+      if (value === undefined || value === null) return null;
+      if (typeof value !== 'object' || Array.isArray(value)) mongoInvalid(invalidMessage);
+      return value as Record<string, any>;
+    };
+    const filter = documentField('filter', 'Filtro de MongoDB no válido.') ?? {};
+    const sort = documentField('sort', 'La ordenación de MongoDB no es válida.') ?? {};
+    const projection = documentField('projection', 'La proyección de MongoDB no es válida.') ?? {};
+    const page = Number(args.page ?? 0);
+    const pageSize = Number(args.pageSize ?? 500);
+    const start = page * pageSize;
+    const slicePage = (items: any[]) => {
+      const slice = items.slice(start, start + pageSize);
+      return { rows: slice, hasMore: items.length > start + pageSize };
+    };
+
+    if (operation === 'find') {
+      const matched = mongoSortDocs(
+        mongoDocs(database, collection).filter((document) => mongoMatches(document, filter)),
+        sort
+      ).map((document) => mongoProject(document, projection));
+      const pageResult = slicePage(matched);
+      return {
+        type: 'documents',
+        documents: clone(pageResult.rows),
+        hasMore: pageResult.hasMore,
+        edit: { engine: 'mongo', database, collection }
+      };
+    }
+    if (operation === 'aggregate') {
+      if (parsed.pipeline === undefined || parsed.pipeline === null) {
+        mongoInvalid('Indica el pipeline de agregación en "pipeline".');
+      }
+      if (!Array.isArray(parsed.pipeline)) {
+        mongoInvalid('El pipeline de agregación debe ser una lista JSON.');
+      }
+      const result = mongoAggregate(mongoDocs(database, collection), parsed.pipeline);
+      const pageResult = slicePage(result);
+      return {
+        type: 'documents',
+        documents: clone(pageResult.rows),
+        hasMore: pageResult.hasMore,
+        edit: null
+      };
+    }
+    if (operation === 'countDocuments') {
+      const count = mongoDocs(database, collection).filter((document) =>
+        mongoMatches(document, filter)
+      ).length;
+      return {
+        type: 'table',
+        columns: [{ name: 'count', typeName: 'int64', kind: 'number' }],
+        rows: [[{ kind: 'number', value: String(count) }]],
+        affected: 0,
+        hasMore: false,
+        edit: null
+      };
+    }
+    if (operation === 'distinct') {
+      if (parsed.field === undefined || parsed.field === null) {
+        mongoInvalid('Indica el campo para distinct en "field".');
+      }
+      if (typeof parsed.field !== 'string') {
+        mongoInvalid('El campo para distinct debe ser texto.');
+      }
+      const field = parsed.field.trim();
+      if (!field) mongoInvalid('Indica el campo para distinct en "field".');
+      const seen = new Set<string>();
+      const values: any[] = [];
+      for (const document of mongoDocs(database, collection)) {
+        if (!mongoMatches(document, filter)) continue;
+        const value = mongoField(document, field);
+        if (value === undefined) continue;
+        const key = JSON.stringify(value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        values.push(value);
+      }
+      const pageResult = slicePage(values);
+      const cells = pageResult.rows.map(mongoCell);
+      return {
+        type: 'table',
+        columns: [
+          {
+            name: field,
+            typeName: 'mixed',
+            kind: cells[0]?.kind === 'bool' ? 'bool' : (cells[0]?.kind ?? 'text')
+          }
+        ],
+        rows: cells.map((cell) => [cell]),
+        affected: 0,
+        hasMore: pageResult.hasMore,
+        edit: null
+      };
+    }
+    if (operation === 'insertOne') {
+      ensureWritable(profileId);
+      if (parsed.document === undefined || parsed.document === null) {
+        mongoInvalid('Indica el documento a insertar en "document".');
+      }
+      if (typeof parsed.document !== 'object' || Array.isArray(parsed.document)) {
+        mongoInvalid('El documento a insertar debe ser un objeto JSON.');
+      }
+      const document = clone(parsed.document);
+      if (!document._id) document._id = `m${++mongoSeq}`;
+      mongoWritableDocs(database, collection).push(document);
+      return mongoTableAffected(1);
+    }
+    if (operation === 'updateMany') {
+      ensureWritable(profileId);
+      if (parsed.update === undefined || parsed.update === null) {
+        mongoInvalid('Indica la actualización en "update".');
+      }
+      if (typeof parsed.update !== 'object' || Array.isArray(parsed.update)) {
+        mongoInvalid('La actualización debe ser un objeto JSON.');
+      }
+      const update = parsed.update as Record<string, any>;
+      const keys = Object.keys(update);
+      if (!keys.length) mongoInvalid('La actualización no puede estar vacía.');
+      if (keys.some((key) => !key.startsWith('$'))) {
+        mongoInvalid('La actualización debe usar operadores como $set, $inc o $unset.');
+      }
+      const docs = mongoWritableDocs(database, collection);
+      let modified = 0;
+      for (const document of docs) {
+        if (!mongoMatches(document, filter)) continue;
+        modified += 1;
+        for (const [operator, value] of Object.entries(update)) {
+          if (operator === '$set' && value && typeof value === 'object') {
+            Object.assign(document, clone(value));
+          } else if (operator === '$unset' && value && typeof value === 'object') {
+            for (const field of Object.keys(value)) delete document[field];
+          } else if (operator === '$inc' && value && typeof value === 'object') {
+            for (const [field, amount] of Object.entries(value)) {
+              document[field] = Number(document[field] ?? 0) + Number(amount);
+            }
+          } else if (operator === '$push' && value && typeof value === 'object') {
+            for (const [field, item] of Object.entries(value)) {
+              if (!Array.isArray(document[field])) document[field] = [];
+              document[field].push(clone(item));
+            }
+          }
+        }
+      }
+      return mongoTableAffected(modified);
+    }
+    if (operation === 'deleteMany') {
+      ensureWritable(profileId);
+      const docs = mongoWritableDocs(database, collection);
+      const kept = docs.filter((document) => !mongoMatches(document, filter));
+      const affected = docs.length - kept.length;
+      docs.splice(0, docs.length, ...kept);
+      return mongoTableAffected(affected);
+    }
+    mongoInvalid(`Operación MongoDB no admitida: "${operation}".`);
   }
 
   function recordEdit(command: string, args: Record<string, any>) {
@@ -361,7 +821,7 @@ export function mockTauri(options: MockOptions = {}) {
         return null;
       case 'default_query': {
         if (args.id === 'mongo') {
-          return `{\n  "database": "shop",\n  "collection": "${args.name}"\n}`;
+          return `{\n  "operation": "find",\n  "database": "shop",\n  "collection": "${args.name}",\n  "filter": {}\n}`;
         }
         if (args.id === 'redis') {
           const key = String(args.name ?? '');
@@ -467,13 +927,8 @@ export function mockTauri(options: MockOptions = {}) {
             detail: 'Contraseña incorrecta'
           };
         }
-        if (/^\s*\{/.test(query) && /"collection"\s*:/.test(query)) {
-          return {
-            type: 'documents',
-            documents: clone(mongoDocs),
-            hasMore: false,
-            edit: { engine: 'mongo', database: 'shop', collection: 'pedidos' }
-          };
+        if (/^\s*\{/.test(query)) {
+          return runMockMongoQuery(query, args, String(args.id));
         }
         const redisArgs = splitRedisCommand(query);
         const redisName = (redisArgs[0] ?? '').toUpperCase();
@@ -890,7 +1345,9 @@ export function mockTauri(options: MockOptions = {}) {
         failEdit();
         const document = JSON.parse(String(args.document ?? '{}'));
         if (!document._id) document._id = `m${++mongoSeq}`;
-        mongoDocs = [...mongoDocs, document];
+        mongoWritableDocs(String(args.database ?? 'shop'), String(args.collection ?? 'pedidos')).push(
+          document
+        );
         return { affected: 1 };
       }
       case 'update_document': {
@@ -899,25 +1356,31 @@ export function mockTauri(options: MockOptions = {}) {
         failEdit();
         const document = JSON.parse(String(args.document ?? '{}'));
         delete document._id;
-        const index = mongoDocs.findIndex(
+        const docs = mongoWritableDocs(
+          String(args.database ?? 'shop'),
+          String(args.collection ?? 'pedidos')
+        );
+        const index = docs.findIndex(
           (doc) => JSON.stringify(doc._id) === String(args.documentId)
         );
         if (index < 0) return { affected: 0 };
-        mongoDocs = mongoDocs.map((doc, i) =>
-          i === index ? { ...doc, ...document, _id: doc._id } : doc
-        );
+        docs[index] = { ...docs[index], ...document, _id: docs[index]._id };
         return { affected: 1 };
       }
       case 'delete_document': {
         ensureWritable(args.id);
         recordEdit(command, args);
         failEdit();
-        const kept = mongoDocs.filter(
-          (doc) => JSON.stringify(doc._id) !== String(args.documentId)
+        const docs = mongoWritableDocs(
+          String(args.database ?? 'shop'),
+          String(args.collection ?? 'pedidos')
         );
-        const affected = mongoDocs.length - kept.length;
-        mongoDocs = kept;
-        return { affected };
+        const index = docs.findIndex(
+          (doc) => JSON.stringify(doc._id) === String(args.documentId)
+        );
+        if (index < 0) return { affected: 0 };
+        docs.splice(index, 1);
+        return { affected: 1 };
       }
       case 'redis_edit': {
         ensureWritable(args.id);

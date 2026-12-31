@@ -407,7 +407,18 @@ const esMessages = {
   'redis.cmd.incr': 'Incrementa un contador entero.',
   'redis.cmd.expire': 'Asigna un tiempo de vida en segundos.',
   'redis.cmd.type': 'Muestra el tipo de la clave.',
-  'redis.cmd.scan': 'Recorre claves con cursor y patrón.'
+  'redis.cmd.scan': 'Recorre claves con cursor y patrón.',
+
+  'mongo.helpTitle': 'Ayuda de MongoDB',
+  'mongo.helpCommands': 'find, aggregate, countDocuments, distinct, insertOne, updateMany, deleteMany',
+  'mongo.helpHint': 'Haz clic en una operación para insertar su plantilla JSON en el editor. "operation" es opcional: si falta, se usa find.',
+  'mongo.cmd.find': 'Filtra documentos con filter, sort y projection opcionales.',
+  'mongo.cmd.aggregate': 'Ejecuta un pipeline de agregación; se pagina con $skip y $limit.',
+  'mongo.cmd.countDocuments': 'Cuenta los documentos que cumplen el filtro.',
+  'mongo.cmd.distinct': 'Lista los valores distintos de un campo.',
+  'mongo.cmd.insertOne': 'Inserta un documento en la colección.',
+  'mongo.cmd.updateMany': 'Actualiza con operadores ($set, $inc…) los documentos que cumplen el filtro.',
+  'mongo.cmd.deleteMany': 'Elimina los documentos que cumplen el filtro.'
 } as const;
 
 export type MessageKey = keyof typeof esMessages;
@@ -819,7 +830,18 @@ const enMessages: Record<MessageKey, string> = {
   'redis.cmd.incr': 'Increment an integer counter.',
   'redis.cmd.expire': 'Set a time to live in seconds.',
   'redis.cmd.type': 'Show the key type.',
-  'redis.cmd.scan': 'Iterate keys with a cursor and pattern.'
+  'redis.cmd.scan': 'Iterate keys with a cursor and pattern.',
+
+  'mongo.helpTitle': 'MongoDB help',
+  'mongo.helpCommands': 'find, aggregate, countDocuments, distinct, insertOne, updateMany, deleteMany',
+  'mongo.helpHint': 'Click an operation to insert its JSON template into the editor. "operation" is optional: find is used when omitted.',
+  'mongo.cmd.find': 'Filter documents with optional filter, sort, and projection.',
+  'mongo.cmd.aggregate': 'Run an aggregation pipeline; paginated with $skip and $limit.',
+  'mongo.cmd.countDocuments': 'Count the documents matching the filter.',
+  'mongo.cmd.distinct': 'List the distinct values of a field.',
+  'mongo.cmd.insertOne': 'Insert one document into the collection.',
+  'mongo.cmd.updateMany': 'Update matching documents with operators ($set, $inc…).',
+  'mongo.cmd.deleteMany': 'Delete the documents matching the filter.'
 };
 
 export interface HelpShortcut {
@@ -889,15 +911,18 @@ const esHelp: HelpContent = {
     },
     {
       name: 'MongoDB',
-      summary: 'Consulta JSON con collection (obligatoria) y database, filter, sort y projection opcionales. Devuelve hasta el tamaño de página configurado en Ajustes (100, 500, 1000 o 5000) documentos por página.',
+      summary: 'Consulta JSON con collection (obligatoria), database opcional (si falta, la del perfil) y operation opcional (find por defecto). Admite find (filter, sort, projection), aggregate (pipeline), countDocuments (filter), distinct (field, filter), insertOne (document), updateMany (filter, update) y deleteMany (filter). Devuelve documentos, conteo, valores distintos o filas afectadas; find y aggregate se paginan con el tamaño configurado en Ajustes (100, 500, 1000 o 5000).',
       examples: [
         '{',
+        '  "operation": "find",',
         '  "database": "tienda",',
         '  "collection": "pedidos",',
         '  "filter": { "estado": "pagado" },',
         '  "sort": { "creado": -1 },',
         '  "projection": { "_id": 0 }',
-        '}'
+        '}',
+        '{ "operation": "aggregate", "collection": "pedidos", "pipeline": [{ "$count": "total" }] }',
+        '{ "operation": "updateMany", "collection": "pedidos", "filter": { "estado": "pendiente" }, "update": { "$set": { "estado": "pagado" } } }'
       ]
     },
     {
@@ -1029,15 +1054,18 @@ const enHelp: HelpContent = {
     },
     {
       name: 'MongoDB',
-      summary: 'JSON query with a required collection and optional database, filter, sort, and projection fields. Returns up to the page size configured in Settings (100, 500, 1000, or 5000) documents per page.',
+      summary: 'JSON query with required collection, optional database (defaults to the profile database), and optional operation (find by default). Supports find (filter, sort, projection), aggregate (pipeline), countDocuments (filter), distinct (field, filter), insertOne (document), updateMany (filter, update), and deleteMany (filter). Returns documents, a count, distinct values, or affected rows; find and aggregate are paginated with the page size configured in Settings (100, 500, 1000, or 5000).',
       examples: [
         '{',
+        '  "operation": "find",',
         '  "database": "shop",',
         '  "collection": "orders",',
         '  "filter": { "status": "paid" },',
         '  "sort": { "created": -1 },',
         '  "projection": { "_id": 0 }',
-        '}'
+        '}',
+        '{ "operation": "aggregate", "collection": "orders", "pipeline": [{ "$count": "total" }] }',
+        '{ "operation": "updateMany", "collection": "orders", "filter": { "status": "pending" }, "update": { "$set": { "status": "paid" } } }'
       ]
     },
     {
@@ -1246,6 +1274,26 @@ const enBackend: BackendTranslations = {
     'El archivo supera los 50 MB.': 'The file exceeds 50 MB.',
     'Filtro de MongoDB no válido.': 'Invalid MongoDB filter.',
     'Indica "database" en la consulta.': 'Specify "database" in the query.',
+    'Indica "collection" en la consulta.': 'Specify "collection" in the query.',
+    'La consulta MongoDB debe ser un objeto JSON.': 'The MongoDB query must be a JSON object.',
+    'La operación MongoDB debe ser texto.': 'The MongoDB operation must be text.',
+    'La ordenación de MongoDB no es válida.': 'The MongoDB sort is invalid.',
+    'La proyección de MongoDB no es válida.': 'The MongoDB projection is invalid.',
+    'Indica el pipeline de agregación en "pipeline".': 'Specify the aggregation pipeline in "pipeline".',
+    'El pipeline de agregación debe ser una lista JSON.': 'The aggregation pipeline must be a JSON array.',
+    'Cada etapa del pipeline debe ser un objeto JSON.': 'Each pipeline stage must be a JSON object.',
+    'El pipeline de agregación no es BSON válido.': 'The aggregation pipeline is not valid BSON.',
+    'Indica el campo para distinct en "field".': 'Specify the field for distinct in "field".',
+    'El campo para distinct debe ser texto.': 'The distinct field must be text.',
+    'Indica el documento a insertar en "document".': 'Specify the document to insert in "document".',
+    'El documento a insertar debe ser un objeto JSON.': 'The inserted document must be a JSON object.',
+    'El documento no es BSON válido.': 'The document is not valid BSON.',
+    'Indica la actualización en "update".': 'Specify the update in "update".',
+    'La actualización debe ser un objeto JSON.': 'The update must be a JSON object.',
+    'La actualización no puede estar vacía.': 'The update cannot be empty.',
+    'La actualización debe usar operadores como $set, $inc o $unset.': 'The update must use operators such as $set, $inc, or $unset.',
+    'La actualización no es BSON válida.': 'The update is not valid BSON.',
+    'El perfil está en modo solo lectura; la edición está deshabilitada.': 'The profile is in read-only mode; editing is disabled.',
     'Solo se pagina una sentencia.': 'Only a single statement can be paginated.',
     'Tamaño de página no válido (100, 500, 1000 o 5000).':
       'Invalid page size (100, 500, 1000, or 5000).',
@@ -1282,6 +1330,22 @@ const enBackend: BackendTranslations = {
     {
       pattern: /^Canal de actualización desconocido: (.*)\.$/,
       replacement: 'Unknown update channel: $1.'
+    },
+    {
+      pattern: /^Operación MongoDB no admitida: "(.*)"\. Usa .*$/,
+      replacement: 'Unsupported MongoDB operation: "$1". Use find, aggregate, countDocuments, distinct, insertOne, updateMany, or deleteMany.'
+    },
+    {
+      pattern: /^Campo no admitido en la consulta MongoDB: "(.*)"\.$/,
+      replacement: 'Unsupported field in the MongoDB query: "$1".'
+    },
+    {
+      pattern: /^El campo "(.*)" no se usa con la operación (.*)\.$/,
+      replacement: 'The field "$1" is not used with operation $2.'
+    },
+    {
+      pattern: /^El campo "(.*)" debe ser texto\.$/,
+      replacement: 'The field "$1" must be text.'
     }
   ]
 };
