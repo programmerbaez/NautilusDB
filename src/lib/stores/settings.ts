@@ -11,6 +11,9 @@ export type PageSize = (typeof PAGE_SIZES)[number];
 export const HISTORY_LIMITS = [50, 100, 200, 500] as const;
 export type HistoryLimit = (typeof HISTORY_LIMITS)[number];
 
+export const HISTORY_RETENTION_DAYS = [1, 7, 30, 90, 0] as const;
+export type HistoryRetentionDays = (typeof HISTORY_RETENTION_DAYS)[number];
+
 export const EDITOR_TAB_SIZES = [2, 4] as const;
 export type EditorTabSize = (typeof EDITOR_TAB_SIZES)[number];
 
@@ -18,6 +21,7 @@ export const QUERY_TIMEOUT_MIN = 5;
 export const QUERY_TIMEOUT_MAX = 600;
 export const DEFAULT_QUERY_TIMEOUT = 60;
 export const DEFAULT_HISTORY_LIMIT: HistoryLimit = 200;
+export const DEFAULT_HISTORY_RETENTION_DAYS: HistoryRetentionDays = 30;
 
 export const SETTINGS_FORMAT = 'nautilusdb-settings';
 export const SETTINGS_VERSION = 1;
@@ -34,6 +38,7 @@ export const STORAGE_KEYS = {
   confirmDestructive: 'nautilus.confirmDestructive',
   historyEnabled: 'nautilus.historyEnabled',
   historyLimit: 'nautilus.historyLimit',
+  historyRetentionDays: 'nautilus.historyRetentionDays',
   editorLineNumbers: 'nautilus.editorLineNumbers',
   editorWordWrap: 'nautilus.editorWordWrap',
   editorTabSize: 'nautilus.editorTabSize'
@@ -50,6 +55,7 @@ export interface SettingsValues {
   confirmDestructive: boolean;
   historyEnabled: boolean;
   historyLimit: HistoryLimit;
+  historyRetentionDays: HistoryRetentionDays;
   editorLineNumbers: boolean;
   editorWordWrap: boolean;
   editorTabSize: EditorTabSize;
@@ -66,6 +72,7 @@ export const DEFAULT_SETTINGS: SettingsValues = {
   confirmDestructive: true,
   historyEnabled: true,
   historyLimit: DEFAULT_HISTORY_LIMIT,
+  historyRetentionDays: DEFAULT_HISTORY_RETENTION_DAYS,
   editorLineNumbers: true,
   editorWordWrap: false,
   editorTabSize: 2
@@ -117,6 +124,9 @@ export function sanitizeSettings(raw: unknown): SettingsValues {
     historyLimit: isOneOf(source.historyLimit, HISTORY_LIMITS)
       ? source.historyLimit
       : DEFAULT_SETTINGS.historyLimit,
+    historyRetentionDays: isOneOf(source.historyRetentionDays, HISTORY_RETENTION_DAYS)
+      ? source.historyRetentionDays
+      : DEFAULT_SETTINGS.historyRetentionDays,
     editorLineNumbers: isBoolean(source.editorLineNumbers)
       ? source.editorLineNumbers
       : DEFAULT_SETTINGS.editorLineNumbers,
@@ -159,6 +169,7 @@ export function loadSettings(storage: StorageLike = localStorage): SettingsValue
     confirmDestructive: readJson(storage, STORAGE_KEYS.confirmDestructive),
     historyEnabled: readJson(storage, STORAGE_KEYS.historyEnabled),
     historyLimit: readJson(storage, STORAGE_KEYS.historyLimit),
+    historyRetentionDays: readJson(storage, STORAGE_KEYS.historyRetentionDays),
     editorLineNumbers: readJson(storage, STORAGE_KEYS.editorLineNumbers),
     editorWordWrap: readJson(storage, STORAGE_KEYS.editorWordWrap),
     editorTabSize: readJson(storage, STORAGE_KEYS.editorTabSize)

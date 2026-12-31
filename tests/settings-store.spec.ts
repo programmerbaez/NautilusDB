@@ -40,6 +40,7 @@ const CUSTOM: SettingsValues = {
   confirmDestructive: false,
   historyEnabled: false,
   historyLimit: 50,
+  historyRetentionDays: 7,
   editorLineNumbers: false,
   editorWordWrap: true,
   editorTabSize: 4
@@ -53,6 +54,7 @@ test('sin datos guardados se usan los valores predeterminados', () => {
     queryTimeout: 60,
     historyEnabled: true,
     historyLimit: 200,
+    historyRetentionDays: 30,
     pageSize: 500,
     editorLineNumbers: true,
     editorWordWrap: false,
@@ -73,6 +75,7 @@ test('todos los ajustes se guardan y recuperan con sus claves y formatos', () =>
   expect(storage.getItem(STORAGE_KEYS.confirmDestructive)).toBe('false');
   expect(storage.getItem(STORAGE_KEYS.historyEnabled)).toBe('false');
   expect(storage.getItem(STORAGE_KEYS.historyLimit)).toBe('50');
+  expect(storage.getItem(STORAGE_KEYS.historyRetentionDays)).toBe('7');
   expect(storage.getItem(STORAGE_KEYS.editorLineNumbers)).toBe('false');
   expect(storage.getItem(STORAGE_KEYS.editorWordWrap)).toBe('true');
   expect(storage.getItem(STORAGE_KEYS.editorTabSize)).toBe('4');
@@ -106,6 +109,7 @@ test('los valores inválidos o corruptos caen a predeterminados y el timeout se 
       confirmDestructive: 'yes',
       historyEnabled: 0,
       historyLimit: 10,
+      historyRetentionDays: 3,
       editorLineNumbers: null,
       editorWordWrap: 1,
       editorTabSize: 8
@@ -117,6 +121,8 @@ test('los valores inválidos o corruptos caen a predeterminados y el timeout se 
   });
 
   expect(sanitizeSettings({ queryTimeout: 1 }).queryTimeout).toBe(QUERY_TIMEOUT_MIN);
+  expect(sanitizeSettings({ historyRetentionDays: 0 }).historyRetentionDays).toBe(0);
+  expect(sanitizeSettings({ historyRetentionDays: 2 }).historyRetentionDays).toBe(30);
   expect(sanitizeSettings({ queryTimeout: 20.6 }).queryTimeout).toBe(21);
   expect(sanitizeSettings({ queryTimeout: Number.NaN }).queryTimeout).toBe(DEFAULT_SETTINGS.queryTimeout);
   expect(sanitizeSettings({ split: 5 }).split).toBe(15);

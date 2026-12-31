@@ -21,6 +21,7 @@
   let section: HTMLElement;
   let showHistory = $state(false);
   let exporting = $state(false);
+  let exportingHistory = $state(false);
   let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
   const run = () => {
@@ -35,6 +36,48 @@
     }
     return tab.run(query);
   };
+
+  function toggleHistory() {
+    showHistory = !showHistory;
+    if (showHistory) workbench.pruneExpired();
+  }
+
+  async function exportHistory() {
+    if (exportingHistory || !workbench.history.length) return;
+    exportingHistory = true;
+    toasts.dismissKind('error');
+    try {
+      const contents = workbench.exportHistory();
+      let path: string;
+      if (isTauri()) {
+        const chosen = await save({
+          title: t('workspace.exportHistoryDialogTitle'),
+          defaultPath: t('workspace.exportHistoryFileName'),
+          filters: [{ name: t('workspace.exportHistoryFilter'), extensions: ['json'] }]
+        });
+        if (!chosen) return;
+        path = await saveExportFile(chosen, contents);
+      } else {
+        const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = t('workspace.exportHistoryFileName');
+        link.click();
+        URL.revokeObjectURL(url);
+        path = link.download;
+      }
+      toasts.success('workspace.historyExported', { path });
+    } catch (error) {
+      toasts.errorText(errorMessage(error));
+    } finally {
+      exportingHistory = false;
+    }
+  }
+
+  function clearAllHistory() {
+    workbench.clearAll();
+    toasts.success('workspace.historyCleared');
+  }
 
   async function exportResult() {
     if (!tab.result || exporting) return;
@@ -111,7 +154,7 @@
     <span class="min-w-0 max-w-48 truncate text-muted">{tab.profile.name}</span>
     <button type="button" class="btn" aria-expanded={showHistory}
       aria-controls={showHistory ? 'history-panel' : undefined}
-      onclick={() => (showHistory = !showHistory)}>{t('workspace.history')}</button>
+      onclick={toggleHistory}>{t('workspace.history')}</button>
     <div class="ml-auto flex flex-wrap items-center gap-2">
       <button type="button" class="btn" disabled={tab.busy || exporting || !tab.result}
         title={t('workspace.exportTitle')} onclick={exportResult}>
@@ -127,6 +170,17 @@
     class="flex min-h-0 flex-col overflow-hidden">
     {#if showHistory}
       <div class="min-h-0 flex-1 overflow-auto">
+        <div class="grid gap-2 border-b border-line p-3">
+          <p class="text-muted">{t('workspace.historyPrivacy')}</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn" disabled={!workbench.history.length || exportingHistory}
+              onclick={exportHistory}>
+              {exportingHistory ? t('workspace.exporting') : t('workspace.exportHistory')}
+            </button>
+            <button type="button" class="btn" disabled={!workbench.history.length}
+              onclick={clearAllHistory}>{t('workspace.clearAllHistory')}</button>
+          </div>
+        </div>
         <ul id="history-panel" class="grid gap-0.5 p-2">
           {#each entries as h (h.at + h.query)}
             <li><button type="button" class="min-h-8 w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"

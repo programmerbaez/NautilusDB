@@ -16,6 +16,7 @@ export function currentSettings(): SettingsValues {
     confirmDestructive: workbench.confirmDestructive,
     historyEnabled: workbench.historyEnabled,
     historyLimit: workbench.historyLimit,
+    historyRetentionDays: workbench.historyRetentionDays,
     editorLineNumbers: workbench.editorLineNumbers,
     editorWordWrap: workbench.editorWordWrap,
     editorTabSize: workbench.editorTabSize

@@ -237,9 +237,11 @@ export function mockTauri(options: MockOptions = {}) {
         const title = String(args.options?.title ?? '');
         const fallback = /result|resultado/i.test(title)
           ? '/tmp/nautilus-resultados.json'
-          : /ajuste|setting/i.test(title)
-            ? '/tmp/nautilus-ajustes.json'
-            : '/tmp/nautilus-diagnostico.json';
+          : /historial|history/i.test(title)
+            ? '/tmp/nautilus-historial.json'
+            : /ajuste|setting/i.test(title)
+              ? '/tmp/nautilus-ajustes.json'
+              : '/tmp/nautilus-diagnostico.json';
         return options.savePath ?? fallback;
       }
       default:

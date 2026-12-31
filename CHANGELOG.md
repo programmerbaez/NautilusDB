@@ -31,6 +31,10 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - **Acerca de** muestra la versión real, licencia, enlace al repositorio y ruta de la carpeta de configuración copiable.
 - Tiempo de espera por consulta configurable en el backend (`timeout_secs`, 1–600 s; 60 s por defecto) con mensaje dinámico traducido.
 - Pruebas de stores puros de ajustes y detección destructiva, pruebas Playwright de persistencia, confirmación, toasts, Acerca de, exportación/restablecimiento y análisis axe del diálogo de confirmación en ambos temas.
+- Caducidad del historial configurable en **Ajustes → Historial** (1, 7, 30 o 90 días, o sin caducidad; 30 días por defecto) con poda automática al cargar, guardar y cambiar la preferencia.
+- Redacción robusta de secretos en consultas (`CREATE/ALTER USER`, `PASSWORD`, `IDENTIFIED BY`, `SET PASSWORD`, `PASSWORD()`, cadenas de conexión, `Bearer`/`Basic`, JWT, tokens de GitHub/GitLab/AWS/Slack/OpenAI/Stripe/Google, claves API en clave/valor o JSON y comandos Redis `AUTH`/`HELLO`/`CONFIG SET`/`ACL SETUSER`), con más de 20 patrones probados.
+- Exportación del historial a JSON (`nautilusdb-history`) con redacción defensiva y botón para borrar todo el historial; el panel **Historial** y **Ajustes → Historial** muestran un aviso de privacidad.
+- Pruebas puras de redacción, saneamiento y exportación del historial, y pruebas Playwright de opt-out, secretos, caducidad, exportación, borrado total y accesibilidad del panel.
 
 ### Cambiado
 
@@ -47,6 +51,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Los diálogos y mensajes de ayuda describen los resultados tipados, la copia exacta y la exportación JSON.
 - Los errores de consulta y de importación/exploración dejaron de mostrarse inline y se muestran como toasts descartables; los diálogos modales conservan estados inline para no quedar detrás del top-layer.
 - El editor aplica de inmediato el ajuste de líneas, la tabulación y los números de línea (ocultando los gutters de CodeMirror) sin recargar.
+- Desactivar el historial borra las entradas guardadas y deja de persistir consultas; al cargar o guardar se descartan entradas caducadas o con secretos detectados. Se evaluó migrar el historial a un archivo de configuración o cifrarlo con el llavero y se decidió mantener el almacenamiento local con opt-out, caducidad, filtrado y borrado total.
 
 ### Documentación
 
@@ -56,6 +61,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, paginación, rendimiento, ayuda y documentación.
 - `README.md` y la ayuda integrada documentan los resultados tipados, la presentación de binarios/fechas/JSON y la exportación.
 - `README.md` documenta el diálogo de Ajustes, la confirmación de sentencias destructivas, los toasts con copia, **Acerca de**, el tiempo de espera y el historial configurables y las nuevas claves de datos locales.
+- `README.md` documenta el historial privado (opt-out, límite, caducidad, redacción, exportación y borrado), el aviso de privacidad y la evaluación de almacenamiento alternativo.
 
 ## [0.1.0] - 2026-12-30
 

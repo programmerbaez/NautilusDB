@@ -34,6 +34,8 @@ test('los ajustes persisten entre sesiones y se aplican de inmediato', async ({ 
   await settings.getByRole('checkbox', { name: 'Guardar historial de consultas' }).uncheck();
   await settings.getByRole('button', { name: 'Máximo de entradas del historial: 200' }).click();
   await page.getByRole('option', { name: '50', exact: true }).click();
+  await settings.getByRole('button', { name: 'Caducidad del historial: 30 días' }).click();
+  await page.getByRole('option', { name: '7 días', exact: true }).click();
 
   await settings.getByRole('button', { name: 'Cerrar' }).click();
   await expect(settings).toHaveCount(0);
@@ -46,7 +48,8 @@ test('los ajustes persisten entre sesiones y se aplican de inmediato', async ({ 
     lineNumbers: localStorage.getItem('nautilus.editorLineNumbers'),
     tabSize: localStorage.getItem('nautilus.editorTabSize'),
     historyEnabled: localStorage.getItem('nautilus.historyEnabled'),
-    historyLimit: localStorage.getItem('nautilus.historyLimit')
+    historyLimit: localStorage.getItem('nautilus.historyLimit'),
+    historyRetentionDays: localStorage.getItem('nautilus.historyRetentionDays')
   }));
   expect(stored).toEqual({
     font: '15',
@@ -55,7 +58,8 @@ test('los ajustes persisten entre sesiones y se aplican de inmediato', async ({ 
     lineNumbers: 'false',
     tabSize: '4',
     historyEnabled: 'false',
-    historyLimit: '50'
+    historyLimit: '50',
+    historyRetentionDays: '7'
   });
 
   await page.reload();
@@ -71,6 +75,8 @@ test('los ajustes persisten entre sesiones y se aplican de inmediato', async ({ 
   await expect(reloaded.getByLabel('Tiempo de espera de consultas (segundos)')).toHaveValue('30');
   await expect(reloaded.getByRole('checkbox', { name: 'Guardar historial de consultas' })).not.toBeChecked();
   await expect(reloaded.getByRole('button', { name: 'Máximo de entradas del historial: 50' })).toBeVisible();
+  await expect(reloaded.getByRole('button', { name: 'Caducidad del historial: 7 días' })).toBeVisible();
+  await expect(reloaded.getByText(/sin cifrar en el almacenamiento local/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(reloaded).toHaveCount(0);
 
@@ -270,6 +276,7 @@ test('exportar ajustes y restablecer los valores predeterminados', async ({ page
     confirmDestructive: false,
     historyEnabled: true,
     historyLimit: 50,
+    historyRetentionDays: 30,
     editorLineNumbers: true,
     editorWordWrap: false,
     editorTabSize: 2
@@ -284,20 +291,23 @@ test('exportar ajustes y restablecer los valores predeterminados', async ({ page
   await expect(settings.getByRole('checkbox', { name: 'Confirmar sentencias destructivas' })).toBeChecked();
   await expect(settings.getByRole('button', { name: 'Tamaño de página: 500' })).toBeVisible();
   await expect(settings.getByRole('button', { name: 'Máximo de entradas del historial: 200' })).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Caducidad del historial: 30 días' })).toBeVisible();
 
   const stored = await page.evaluate(() => ({
     font: localStorage.getItem('nautilus.font'),
     timeout: localStorage.getItem('nautilus.queryTimeout'),
     confirm: localStorage.getItem('nautilus.confirmDestructive'),
     pageSize: localStorage.getItem('nautilus.pageSize'),
-    historyLimit: localStorage.getItem('nautilus.historyLimit')
+    historyLimit: localStorage.getItem('nautilus.historyLimit'),
+    historyRetentionDays: localStorage.getItem('nautilus.historyRetentionDays')
   }));
   expect(stored).toEqual({
     font: '13',
     timeout: '60',
     confirm: 'true',
     pageSize: '500',
-    historyLimit: '200'
+    historyLimit: '200',
+    historyRetentionDays: '30'
   });
 
   await settings.getByRole('button', { name: 'Cerrar' }).click();

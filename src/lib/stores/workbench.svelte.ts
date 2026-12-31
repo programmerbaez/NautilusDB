@@ -2,6 +2,7 @@ import {
   DEFAULT_SETTINGS,
   FONT_SIZES,
   HISTORY_LIMITS,
+  HISTORY_RETENTION_DAYS,
   PAGE_SIZES,
   QUERY_TIMEOUT_MAX,
   QUERY_TIMEOUT_MIN,
@@ -10,26 +11,36 @@ import {
   type EditorTabSize,
   type FontSize,
   type HistoryLimit,
+  type HistoryRetentionDays,
   type PageSize
 } from './settings';
+import {
+  sanitizeHistory,
+  serializeHistory,
+  type HistoryEntry
+} from '../history/history';
+import { hasSecret } from '../security/secrets';
 
 export { PAGE_SIZES };
-export type { EditorTabSize, FontSize, HistoryLimit, PageSize };
+export type { EditorTabSize, FontSize, HistoryEntry, HistoryLimit, HistoryRetentionDays, PageSize };
 
-export interface HistoryEntry {
-  profileId: string;
-  query: string;
-  at: number;
-}
-
-/** No se guardan consultas que parezcan contener credenciales. */
-const SECRET = /password|identified\s+by|^\s*(auth|hello|config\s+set)\b/i;
 const HISTORY_KEY = 'nautilus.history';
 
-function readHistory(): HistoryEntry[] {
+function readHistory(
+  limit: HistoryLimit,
+  retentionDays: HistoryRetentionDays,
+  enabled: boolean
+): HistoryEntry[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '') as unknown;
-    return Array.isArray(parsed) ? (parsed as HistoryEntry[]) : [];
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (raw === null) return [];
+    const clean = sanitizeHistory(JSON.parse(raw) as unknown, {
+      limit,
+      retentionDays,
+      enabled
+    });
+    if (raw !== JSON.stringify(clean)) writeHistory(clean);
+    return clean;
   } catch {
     return [];
   }
@@ -46,7 +57,9 @@ function writeHistory(entries: HistoryEntry[]) {
 const initial = loadSettings();
 
 class Workbench {
-  history = $state.raw<HistoryEntry[]>(readHistory());
+  history = $state.raw<HistoryEntry[]>(
+    readHistory(initial.historyLimit, initial.historyRetentionDays, initial.historyEnabled)
+  );
   fontSize = $state<FontSize>(initial.fontSize);
   /** Porcentaje de alto del editor. */
   split = $state(initial.split);
@@ -55,21 +68,51 @@ class Workbench {
   confirmDestructive = $state(initial.confirmDestructive);
   historyEnabled = $state(initial.historyEnabled);
   historyLimit = $state<HistoryLimit>(initial.historyLimit);
+  historyRetentionDays = $state<HistoryRetentionDays>(initial.historyRetentionDays);
   editorLineNumbers = $state(initial.editorLineNumbers);
   editorWordWrap = $state(initial.editorWordWrap);
   editorTabSize = $state<EditorTabSize>(initial.editorTabSize);
 
-  record(profileId: string, query: string) {
-    if (!this.historyEnabled) return;
-    if (SECRET.test(query)) return;
-    const rest = this.history.filter((h) => h.profileId !== profileId || h.query !== query);
-    this.history = [{ profileId, query, at: Date.now() }, ...rest].slice(0, this.historyLimit);
+  private applyHistory(entries: HistoryEntry[], now = Date.now()) {
+    this.history = sanitizeHistory(entries, {
+      now,
+      limit: this.historyLimit,
+      retentionDays: this.historyRetentionDays,
+      enabled: this.historyEnabled
+    });
     writeHistory(this.history);
+  }
+
+  record(profileId: string, query: string) {
+    if (!this.historyEnabled || hasSecret(query)) return;
+    const rest = this.history.filter((h) => h.profileId !== profileId || h.query !== query);
+    this.applyHistory([{ profileId, query, at: Date.now() }, ...rest]);
   }
 
   clear(profileId: string) {
     this.history = this.history.filter((h) => h.profileId !== profileId);
     writeHistory(this.history);
+  }
+
+  clearAll() {
+    this.history = [];
+    writeHistory([]);
+  }
+
+  pruneExpired() {
+    if (!this.historyEnabled) return;
+    const next = sanitizeHistory(this.history, {
+      limit: this.historyLimit,
+      retentionDays: this.historyRetentionDays
+    });
+    if (next.length !== this.history.length) {
+      this.history = next;
+      writeHistory(next);
+    }
+  }
+
+  exportHistory(now = new Date()): string {
+    return serializeHistory(this.history, now);
   }
 
   cycleFont() {
@@ -110,16 +153,26 @@ class Workbench {
   setHistoryEnabled(value: boolean) {
     this.historyEnabled = value;
     writeSetting(localStorage, 'historyEnabled', value);
+    if (!value) {
+      this.history = [];
+      writeHistory([]);
+    } else {
+      this.pruneExpired();
+    }
   }
 
   setHistoryLimit(limit: HistoryLimit) {
     if (!HISTORY_LIMITS.includes(limit)) return;
     this.historyLimit = limit;
     writeSetting(localStorage, 'historyLimit', limit);
-    if (this.history.length > limit) {
-      this.history = this.history.slice(0, limit);
-      writeHistory(this.history);
-    }
+    this.applyHistory(this.history);
+  }
+
+  setHistoryRetentionDays(days: HistoryRetentionDays) {
+    if (!HISTORY_RETENTION_DAYS.includes(days)) return;
+    this.historyRetentionDays = days;
+    writeSetting(localStorage, 'historyRetentionDays', days);
+    this.applyHistory(this.history);
   }
 
   setEditorLineNumbers(value: boolean) {
@@ -146,6 +199,7 @@ class Workbench {
     this.confirmDestructive = DEFAULT_SETTINGS.confirmDestructive;
     this.historyEnabled = DEFAULT_SETTINGS.historyEnabled;
     this.historyLimit = DEFAULT_SETTINGS.historyLimit;
+    this.historyRetentionDays = DEFAULT_SETTINGS.historyRetentionDays;
     this.editorLineNumbers = DEFAULT_SETTINGS.editorLineNumbers;
     this.editorWordWrap = DEFAULT_SETTINGS.editorWordWrap;
     this.editorTabSize = DEFAULT_SETTINGS.editorTabSize;
@@ -156,13 +210,11 @@ class Workbench {
     writeSetting(localStorage, 'confirmDestructive', this.confirmDestructive);
     writeSetting(localStorage, 'historyEnabled', this.historyEnabled);
     writeSetting(localStorage, 'historyLimit', this.historyLimit);
+    writeSetting(localStorage, 'historyRetentionDays', this.historyRetentionDays);
     writeSetting(localStorage, 'editorLineNumbers', this.editorLineNumbers);
     writeSetting(localStorage, 'editorWordWrap', this.editorWordWrap);
     writeSetting(localStorage, 'editorTabSize', this.editorTabSize);
-    if (this.history.length > this.historyLimit) {
-      this.history = this.history.slice(0, this.historyLimit);
-      writeHistory(this.history);
-    }
+    this.applyHistory(this.history);
   }
 }
 

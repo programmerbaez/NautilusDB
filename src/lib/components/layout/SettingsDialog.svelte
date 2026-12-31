@@ -10,6 +10,7 @@
     EDITOR_TAB_SIZES,
     FONT_SIZES,
     HISTORY_LIMITS,
+    HISTORY_RETENTION_DAYS,
     PAGE_SIZES,
     QUERY_TIMEOUT_MAX,
     QUERY_TIMEOUT_MIN,
@@ -17,6 +18,7 @@
     type EditorTabSize,
     type FontSize,
     type HistoryLimit,
+    type HistoryRetentionDays,
     type PageSize
   } from '$lib/stores/settings';
   import { theme, type ThemePreference } from '$lib/stores/theme.svelte';
@@ -53,6 +55,15 @@
     HISTORY_LIMITS.map((count) => ({
       value: count,
       label: t('settings.historyLimitOption', { count })
+    }))
+  );
+  const historyRetentions = $derived<{ value: HistoryRetentionDays; label: string }[]>(
+    HISTORY_RETENTION_DAYS.map((days) => ({
+      value: days,
+      label:
+        days === 0
+          ? t('settings.historyRetentionNever')
+          : t('settings.historyRetentionOption', { days })
     }))
   );
   const pageSizes = $derived<{ value: PageSize; label: string }[]>(
@@ -185,7 +196,13 @@
         <Select label={t('settings.historyLimit')} value={workbench.historyLimit} options={historyLimits}
           onchange={(value) => workbench.setHistoryLimit(value)} />
       </div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>{t('settings.historyRetention')}</span>
+        <Select label={t('settings.historyRetention')} value={workbench.historyRetentionDays}
+          options={historyRetentions} onchange={(value) => workbench.setHistoryRetentionDays(value)} />
+      </div>
       <p class="text-muted">{t('settings.historyHint')}</p>
+      <p class="text-muted">{t('settings.historyPrivacy')}</p>
     </section>
     <section class="grid gap-2 border-t border-line pt-3">
       <h3 class="text-sm font-semibold">{t('settings.security')}</h3>
