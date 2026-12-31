@@ -5,21 +5,10 @@ import {
   type Locale,
   type MessageKey
 } from '$lib/i18n/catalog';
+import { loadSettings, writeSetting } from './settings';
 
 export type { Locale } from '$lib/i18n/catalog';
 export type LocalePreference = 'system' | Locale;
-
-const KEY = 'nautilus.locale';
-
-function loadPreference(): LocalePreference {
-  try {
-    const value = localStorage.getItem(KEY);
-    if (value === 'es' || value === 'en' || value === 'system') return value;
-  } catch {
-    /* almacenamiento no disponible */
-  }
-  return 'system';
-}
 
 function detectSystemLocale(): Locale {
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
@@ -27,7 +16,7 @@ function detectSystemLocale(): Locale {
 }
 
 class I18n {
-  preference = $state<LocalePreference>(loadPreference());
+  preference = $state<LocalePreference>(loadSettings().locale);
   private system = $state<Locale>(detectSystemLocale());
   locale = $derived<Locale>(this.preference === 'system' ? this.system : this.preference);
   catalog = $derived<Catalog>(catalogs[this.locale]);
@@ -42,11 +31,7 @@ class I18n {
 
   set(value: LocalePreference) {
     this.preference = value;
-    try {
-      localStorage.setItem(KEY, value);
-    } catch {
-      /* se mantiene en memoria */
-    }
+    writeSetting(localStorage, 'locale', value);
     document.documentElement.lang = this.locale;
   }
 

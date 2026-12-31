@@ -1,66 +1,168 @@
+import {
+  DEFAULT_SETTINGS,
+  FONT_SIZES,
+  HISTORY_LIMITS,
+  PAGE_SIZES,
+  QUERY_TIMEOUT_MAX,
+  QUERY_TIMEOUT_MIN,
+  loadSettings,
+  writeSetting,
+  type EditorTabSize,
+  type FontSize,
+  type HistoryLimit,
+  type PageSize
+} from './settings';
+
+export { PAGE_SIZES };
+export type { EditorTabSize, FontSize, HistoryLimit, PageSize };
+
 export interface HistoryEntry {
   profileId: string;
   query: string;
   at: number;
 }
 
-const SIZES = [12, 13, 15];
-export const PAGE_SIZES = [100, 500, 1000, 5000] as const;
-export type PageSize = (typeof PAGE_SIZES)[number];
 /** No se guardan consultas que parezcan contener credenciales. */
 const SECRET = /password|identified\s+by|^\s*(auth|hello|config\s+set)\b/i;
+const HISTORY_KEY = 'nautilus.history';
 
-function read<T>(key: string, fallback: T): T {
+function readHistory(): HistoryEntry[] {
   try {
-    return JSON.parse(localStorage.getItem(key) ?? '') as T;
+    const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '') as unknown;
+    return Array.isArray(parsed) ? (parsed as HistoryEntry[]) : [];
   } catch {
-    return fallback;
+    return [];
   }
 }
 
-function write(key: string, value: unknown) {
+function writeHistory(entries: HistoryEntry[]) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch { /* se mantiene en memoria */ }
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    /* se mantiene en memoria */
+  }
 }
 
-function readPageSize(): PageSize {
-  const stored = read<number>('nautilus.pageSize', 500);
-  return PAGE_SIZES.includes(stored as PageSize) ? (stored as PageSize) : 500;
-}
+const initial = loadSettings();
 
 class Workbench {
-  history = $state.raw<HistoryEntry[]>(read('nautilus.history', []));
-  fontSize = $state(read('nautilus.font', 13));
+  history = $state.raw<HistoryEntry[]>(readHistory());
+  fontSize = $state<FontSize>(initial.fontSize);
   /** Porcentaje de alto del editor. */
-  split = $state(read('nautilus.split', 35));
-  pageSize = $state<PageSize>(readPageSize());
+  split = $state(initial.split);
+  pageSize = $state<PageSize>(initial.pageSize);
+  queryTimeout = $state(initial.queryTimeout);
+  confirmDestructive = $state(initial.confirmDestructive);
+  historyEnabled = $state(initial.historyEnabled);
+  historyLimit = $state<HistoryLimit>(initial.historyLimit);
+  editorLineNumbers = $state(initial.editorLineNumbers);
+  editorWordWrap = $state(initial.editorWordWrap);
+  editorTabSize = $state<EditorTabSize>(initial.editorTabSize);
 
   record(profileId: string, query: string) {
+    if (!this.historyEnabled) return;
     if (SECRET.test(query)) return;
     const rest = this.history.filter((h) => h.profileId !== profileId || h.query !== query);
-    this.history = [{ profileId, query, at: Date.now() }, ...rest].slice(0, 200);
-    write('nautilus.history', this.history);
+    this.history = [{ profileId, query, at: Date.now() }, ...rest].slice(0, this.historyLimit);
+    writeHistory(this.history);
   }
 
   clear(profileId: string) {
     this.history = this.history.filter((h) => h.profileId !== profileId);
-    write('nautilus.history', this.history);
+    writeHistory(this.history);
   }
 
   cycleFont() {
-    this.fontSize = SIZES[(SIZES.indexOf(this.fontSize) + 1) % SIZES.length];
-    write('nautilus.font', this.fontSize);
+    this.setFontSize(FONT_SIZES[(FONT_SIZES.indexOf(this.fontSize) + 1) % FONT_SIZES.length]);
+  }
+
+  setFontSize(size: FontSize) {
+    if (!FONT_SIZES.includes(size)) return;
+    this.fontSize = size;
+    writeSetting(localStorage, 'fontSize', size);
   }
 
   resize(percent: number) {
     this.split = Math.min(75, Math.max(15, percent));
-    write('nautilus.split', this.split);
+    writeSetting(localStorage, 'split', this.split);
   }
 
   setPageSize(size: PageSize) {
+    if (!PAGE_SIZES.includes(size)) return;
     this.pageSize = size;
-    write('nautilus.pageSize', size);
+    writeSetting(localStorage, 'pageSize', size);
+  }
+
+  setQueryTimeout(seconds: number) {
+    if (!Number.isFinite(seconds)) return;
+    this.queryTimeout = Math.min(
+      QUERY_TIMEOUT_MAX,
+      Math.max(QUERY_TIMEOUT_MIN, Math.round(seconds))
+    );
+    writeSetting(localStorage, 'queryTimeout', this.queryTimeout);
+  }
+
+  setConfirmDestructive(value: boolean) {
+    this.confirmDestructive = value;
+    writeSetting(localStorage, 'confirmDestructive', value);
+  }
+
+  setHistoryEnabled(value: boolean) {
+    this.historyEnabled = value;
+    writeSetting(localStorage, 'historyEnabled', value);
+  }
+
+  setHistoryLimit(limit: HistoryLimit) {
+    if (!HISTORY_LIMITS.includes(limit)) return;
+    this.historyLimit = limit;
+    writeSetting(localStorage, 'historyLimit', limit);
+    if (this.history.length > limit) {
+      this.history = this.history.slice(0, limit);
+      writeHistory(this.history);
+    }
+  }
+
+  setEditorLineNumbers(value: boolean) {
+    this.editorLineNumbers = value;
+    writeSetting(localStorage, 'editorLineNumbers', value);
+  }
+
+  setEditorWordWrap(value: boolean) {
+    this.editorWordWrap = value;
+    writeSetting(localStorage, 'editorWordWrap', value);
+  }
+
+  setEditorTabSize(size: EditorTabSize) {
+    if (![2, 4].includes(size)) return;
+    this.editorTabSize = size;
+    writeSetting(localStorage, 'editorTabSize', size);
+  }
+
+  reset() {
+    this.fontSize = DEFAULT_SETTINGS.fontSize;
+    this.split = DEFAULT_SETTINGS.split;
+    this.pageSize = DEFAULT_SETTINGS.pageSize;
+    this.queryTimeout = DEFAULT_SETTINGS.queryTimeout;
+    this.confirmDestructive = DEFAULT_SETTINGS.confirmDestructive;
+    this.historyEnabled = DEFAULT_SETTINGS.historyEnabled;
+    this.historyLimit = DEFAULT_SETTINGS.historyLimit;
+    this.editorLineNumbers = DEFAULT_SETTINGS.editorLineNumbers;
+    this.editorWordWrap = DEFAULT_SETTINGS.editorWordWrap;
+    this.editorTabSize = DEFAULT_SETTINGS.editorTabSize;
+    writeSetting(localStorage, 'fontSize', this.fontSize);
+    writeSetting(localStorage, 'split', this.split);
+    writeSetting(localStorage, 'pageSize', this.pageSize);
+    writeSetting(localStorage, 'queryTimeout', this.queryTimeout);
+    writeSetting(localStorage, 'confirmDestructive', this.confirmDestructive);
+    writeSetting(localStorage, 'historyEnabled', this.historyEnabled);
+    writeSetting(localStorage, 'historyLimit', this.historyLimit);
+    writeSetting(localStorage, 'editorLineNumbers', this.editorLineNumbers);
+    writeSetting(localStorage, 'editorWordWrap', this.editorWordWrap);
+    writeSetting(localStorage, 'editorTabSize', this.editorTabSize);
+    if (this.history.length > this.historyLimit) {
+      this.history = this.history.slice(0, this.historyLimit);
+      writeHistory(this.history);
+    }
   }
 }
 

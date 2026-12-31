@@ -2,7 +2,7 @@ pub mod connections;
 pub mod queries;
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::{
     diagnostics,
@@ -12,14 +12,28 @@ use crate::{
 };
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     version: &'static str,
     os: &'static str,
+    license: &'static str,
+    repository: &'static str,
+    config_path: Option<String>,
 }
 
 #[tauri::command]
-pub fn app_info() -> AppInfo {
-    AppInfo { version: env!("CARGO_PKG_VERSION"), os: std::env::consts::OS }
+pub fn app_info(app: AppHandle) -> AppInfo {
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        license: env!("CARGO_PKG_LICENSE"),
+        repository: env!("CARGO_PKG_REPOSITORY"),
+        config_path: app
+            .path()
+            .app_config_dir()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
+    }
 }
 
 #[tauri::command]

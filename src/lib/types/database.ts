@@ -3,6 +3,9 @@ export type Engine = 'mariadb' | 'postgresql' | 'mongodb' | 'redis' | 'sqlite';
 export interface AppInfo {
   version: string;
   os: string;
+  license: string;
+  repository: string;
+  configPath: string | null;
 }
 
 export interface UpdateInfo {

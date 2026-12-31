@@ -1,13 +1,19 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { save } from '@tauri-apps/plugin-dialog';
+  import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
   import { errorMessage, t } from '$lib/i18n';
   import { exportDiagnostics, getAppInfo } from '$lib/services/tauri-bridge';
   import Select from '$lib/components/ui/Select.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { modal } from '$lib/attachments/modal';
   import { updates, type UpdateChannel } from '$lib/stores/updates.svelte';
+  import { writeClipboard } from '$lib/utils/clipboard';
   import type { AppInfo } from '$lib/types/database';
+
+  const REPOSITORY = 'https://github.com/programmerbaez/NautilusDB';
 
   let { onclose }: { onclose: () => void } = $props();
   let info = $state<AppInfo | null>(null);
@@ -15,6 +21,8 @@
   let statusKey = $state<'saved' | null>(null);
   let savedPath = $state('');
   let failure = $state<unknown>(null);
+  let pathCopied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   const engineKeys = ['postgresql', 'mariadb', 'sqlite', 'mongodb', 'redis'] as const;
   const engines = $derived(engineKeys.map((engine) => t(`engine.${engine}`)));
   const channels = $derived<{ value: UpdateChannel; label: string }[]>([
@@ -22,6 +30,24 @@
     { value: 'beta', label: t('about.channelBeta') }
   ]);
   const desktop = isTauri();
+  const repository = $derived(info?.repository || REPOSITORY);
+  const license = $derived(info?.license || 'MIT');
+
+  onDestroy(() => {
+    if (copiedTimer) clearTimeout(copiedTimer);
+  });
+
+  async function copyConfigPath() {
+    if (!info?.configPath) return;
+    try {
+      await writeClipboard(info.configPath);
+      pathCopied = true;
+      if (copiedTimer) clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (pathCopied = false), 2000);
+    } catch {
+      /* la ruta sigue visible para copiarla manualmente */
+    }
+  }
 
   const statusText = $derived.by(() => {
     if (failure) return errorMessage(failure);
@@ -87,6 +113,26 @@
       <dd>{info ? `v${info.version}` : t('about.browserPreview')}</dd>
       <dt class="text-muted">{t('about.os')}</dt>
       <dd>{info?.os ?? '—'}</dd>
+      <dt class="text-muted">{t('about.license')}</dt>
+      <dd>{license}</dd>
+      <dt class="text-muted">{t('about.repository')}</dt>
+      <dd><a class="break-all text-accent underline" href={repository} target="_blank" rel="noopener noreferrer">{repository}</a></dd>
+      <dt class="text-muted">{t('about.configPath')}</dt>
+      <dd class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+        <span class="min-w-0 break-all select-text">{info?.configPath ?? t('about.configPathUnavailable')}</span>
+        {#if info?.configPath}
+          <button type="button" class="btn min-h-8 px-2"
+            aria-label={pathCopied ? t('about.configPathCopied') : t('about.copyConfigPath')}
+            title={pathCopied ? t('about.configPathCopied') : t('about.copyConfigPath')}
+            onclick={copyConfigPath}>
+            {#if pathCopied}
+              <Check size={14} aria-hidden="true" />
+            {:else}
+              <Copy size={14} aria-hidden="true" />
+            {/if}
+          </button>
+        {/if}
+      </dd>
       <dt class="text-muted">{t('about.engines')}</dt>
       <dd>{engines.join(', ')}</dd>
     </dl>

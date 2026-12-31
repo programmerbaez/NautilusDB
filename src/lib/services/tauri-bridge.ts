@@ -22,8 +22,13 @@ export const testConnection = (
 export const connect = (id: string) => invoke<DbObject[]>('connect', { id });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
 
-export const executeQuery = (id: string, query: string, page: number, pageSize: number) =>
-  invoke<QueryResult>('execute_query', { id, query, page, pageSize });
+export const executeQuery = (
+  id: string,
+  query: string,
+  page: number,
+  pageSize: number,
+  timeoutSecs: number
+) => invoke<QueryResult>('execute_query', { id, query, page, pageSize, timeoutSecs });
 export const defaultQuery = (id: string, schema: string, name: string) =>
   invoke<string>('default_query', { id, schema, name });
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });

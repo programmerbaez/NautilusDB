@@ -2,18 +2,25 @@
   import { untrack } from 'svelte';
   import { json } from '@codemirror/lang-json';
   import { MariaSQL, PostgreSQL, sql, SQLite } from '@codemirror/lang-sql';
-  import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-  import { Compartment, Prec } from '@codemirror/state';
+  import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
+  import { Compartment, EditorState, Prec } from '@codemirror/state';
   import { keymap } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { basicSetup, EditorView } from 'codemirror';
   import { t } from '$lib/i18n';
   import type { Tab } from '$lib/stores/session.svelte';
+  import { workbench } from '$lib/stores/workbench.svelte';
 
   let { tab, run }: { tab: Tab; run: () => void } = $props();
   let view: EditorView | undefined;
   const aria = new Compartment();
+  const wrap = new Compartment();
+  const indent = new Compartment();
   const label = () => t('workspace.editorAria', { title: tab.title });
+  const indentExtensions = (size: number) => [
+    indentUnit.of(' '.repeat(size)),
+    EditorState.tabSize.of(size)
+  ];
 
   const colors = HighlightStyle.define([
     { tag: tags.keyword, color: 'var(--accent)' },
@@ -53,6 +60,8 @@
         extensions: [
           Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (run(), true) }])),
           basicSetup, language, look, syntaxHighlighting(colors),
+          wrap.of(workbench.editorWordWrap ? EditorView.lineWrapping : []),
+          indent.of(indentExtensions(workbench.editorTabSize)),
           aria.of(EditorView.contentAttributes.of({ 'aria-label': label() })),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) tab.text = u.state.doc.toString();
@@ -77,6 +86,17 @@
     const next = label();
     view?.dispatch({ effects: aria.reconfigure(EditorView.contentAttributes.of({ 'aria-label': next })) });
   });
+
+  $effect(() => {
+    const wordWrap = workbench.editorWordWrap;
+    const tabSize = workbench.editorTabSize;
+    view?.dispatch({
+      effects: [
+        wrap.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+        indent.reconfigure(indentExtensions(tabSize))
+      ]
+    });
+  });
 </script>
 
-<div {@attach mount} class="h-full min-h-0 select-text"></div>
+<div {@attach mount} class="h-full min-h-0 select-text {workbench.editorLineNumbers ? '' : 'editor-no-gutters'}"></div>

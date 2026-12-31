@@ -1,4 +1,6 @@
 import { defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
+import { errorMessage } from '$lib/i18n';
+import { toasts } from './toast.svelte';
 import { workbench } from './workbench.svelte';
 import type { ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
 
@@ -24,15 +26,23 @@ export class Tab {
     const pageSize = page === 0 ? workbench.pageSize : this.pageSize;
     this.busy = true;
     this.error = null;
+    toasts.dismissKind('error');
     if (page === 0) workbench.record(this.profile.id, query);
     try {
-      this.result = await executeQuery(this.profile.id, query, page, pageSize);
+      this.result = await executeQuery(
+        this.profile.id,
+        query,
+        page,
+        pageSize,
+        workbench.queryTimeout
+      );
       this.executed = query;
       this.page = page;
       this.pageSize = pageSize;
     } catch (e) {
       this.error = e;
       if (page === 0) this.result = null;
+      toasts.errorText(errorMessage(e));
     } finally {
       this.busy = false;
     }
@@ -82,6 +92,7 @@ class Session {
       await tab.run(tab.text);
     } catch (e) {
       tab.error = e;
+      toasts.errorText(errorMessage(e));
     }
   }
 }

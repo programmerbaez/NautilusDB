@@ -9,12 +9,10 @@
   import Unplug from '@lucide/svelte/icons/unplug';
   import { tick } from 'svelte';
   import ConnectionDialog from './ConnectionDialog.svelte';
-  import AlertMessage from '$lib/components/ui/AlertMessage.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
-  import type { MessageKey } from '$lib/i18n/catalog';
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
@@ -25,8 +23,6 @@
   let editing = $state<ConnectionProfile | null>(null);
   let confirming = $state('');
   let busy = $state('');
-  let error = $state<unknown>(null);
-  let errorKey = $state<MessageKey | null>(null);
   let loading = $state(true);
   let filter = $state('');
   let pending = $state<{ path: string; id: string; name: string } | null>(null);
@@ -42,12 +38,11 @@
 
   async function run(id: string, action: () => Promise<void>) {
     busy = id;
-    error = null;
-    errorKey = null;
+    toasts.dismissKind('error');
     try {
       await action();
     } catch (e) {
-      error = e;
+      toasts.errorText(errorMessage(e));
     } finally {
       busy = '';
     }
@@ -57,7 +52,7 @@
     try {
       profiles = await bridge.listProfiles();
     } catch (e) {
-      error = e;
+      toasts.errorText(errorMessage(e));
     } finally {
       loading = false;
     }
@@ -111,8 +106,6 @@
 
   /** SQLite se añade como conexión; un .sql se ejecuta en la conexión activa. */
   async function importFile() {
-    error = null;
-    errorKey = null;
     pending = null;
     const path = await pickFile({
       filters: [{ name: t('sidebar.importFilterName'), extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
@@ -132,7 +125,7 @@
     }
     const target = session.current?.profile;
     if (!target || !objects[target.id] || ['mongodb', 'redis'].includes(target.engine)) {
-      errorKey = 'sidebar.openSqlFirst';
+      toasts.warning('sidebar.openSqlFirst');
       return;
     }
     pending = { path, id: target.id, name: target.name };
@@ -196,9 +189,6 @@
       </button>
     </div>
   </div>
-  {#if errorKey || error}
-    <div class="mb-2"><AlertMessage message={errorKey ? t(errorKey) : errorMessage(error)} /></div>
-  {/if}
   <input id="object-filter" class="field mb-2" type="search" placeholder={t('sidebar.filterPlaceholder')}
     aria-label={t('sidebar.filterAria')} autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={filter} />
   {#if pending}

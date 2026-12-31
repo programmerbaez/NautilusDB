@@ -25,6 +25,12 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Paginación SQL en servidor con `LIMIT/OFFSET` para consultas `SELECT` de una sentencia, aviso de límite cuando hay más resultados y soporte del tamaño configurado en MongoDB y Redis.
 - Benchmark reproducible con 1M de filas para SQLite, PostgreSQL y MySQL/MariaDB (`src-tauri/examples/bench_pagination.rs`) y resultados documentados en `docs/pagination-benchmark.md`.
 - Pruebas Rust de consistencia entre páginas (sin duplicados ni saltos) y pruebas Playwright de configuración persistente, aviso de límite y navegación.
+- Diálogo **Ajustes** centralizado (`Ctrl/Cmd+,`) con tema, idioma, editor (fuente, números de línea, ajuste de líneas y tabulación), tiempo de espera de consultas (5–600 s), historial (activación y límite 50–500), tamaño de página, confirmación de sentencias destructivas, canal de actualizaciones, exportación a JSON y restablecimiento de valores predeterminados, con persistencia inmediata y valores saneados.
+- Confirmación configurable antes de ejecutar `DROP`, `TRUNCATE`, `DELETE` y `UPDATE` sin `WHERE` desde el editor, con lexer propio que ignora comentarios y literales, soporta varias sentencias y CTE, y nuevo diálogo accesible.
+- Notificaciones toast descartables para errores y avisos con botón para copiar el mensaje, y limpieza automática de errores al iniciar una nueva ejecución.
+- **Acerca de** muestra la versión real, licencia, enlace al repositorio y ruta de la carpeta de configuración copiable.
+- Tiempo de espera por consulta configurable en el backend (`timeout_secs`, 1–600 s; 60 s por defecto) con mensaje dinámico traducido.
+- Pruebas de stores puros de ajustes y detección destructiva, pruebas Playwright de persistencia, confirmación, toasts, Acerca de, exportación/restablecimiento y análisis axe del diálogo de confirmación en ambos temas.
 
 ### Cambiado
 
@@ -39,6 +45,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - La ayuda integrada y los límites documentados describen la paginación configurable y el aviso de límite.
 - Redis representa los valores binarios como `$binary` con base64 en lugar de convertirlos a texto perdiendo bytes no UTF-8.
 - Los diálogos y mensajes de ayuda describen los resultados tipados, la copia exacta y la exportación JSON.
+- Los errores de consulta y de importación/exploración dejaron de mostrarse inline y se muestran como toasts descartables; los diálogos modales conservan estados inline para no quedar detrás del top-layer.
+- El editor aplica de inmediato el ajuste de líneas, la tabulación y los números de línea (ocultando los gutters de CodeMirror) sin recargar.
 
 ### Documentación
 
@@ -47,6 +55,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `docs/pagination-benchmark.md` con metodología, resultados medidos y reproducción del benchmark de paginación.
 - `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, paginación, rendimiento, ayuda y documentación.
 - `README.md` y la ayuda integrada documentan los resultados tipados, la presentación de binarios/fechas/JSON y la exportación.
+- `README.md` documenta el diálogo de Ajustes, la confirmación de sentencias destructivas, los toasts con copia, **Acerca de**, el tiempo de espera y el historial configurables y las nuevas claves de datos locales.
 
 ## [0.1.0] - 2026-12-30
 

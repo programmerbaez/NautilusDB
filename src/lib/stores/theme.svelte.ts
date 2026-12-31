@@ -1,18 +1,11 @@
-export type ThemePreference = 'system' | 'light' | 'dark';
+import { loadSettings, writeSetting, type ThemePreference } from './settings';
 
-const KEY = 'nautilus.theme';
+export type { ThemePreference } from './settings';
+
 const media = window.matchMedia('(prefers-color-scheme: dark)');
 
-function load(): ThemePreference {
-  try {
-    const v = localStorage.getItem(KEY);
-    if (v === 'light' || v === 'dark') return v;
-  } catch { /* almacenamiento no disponible */ }
-  return 'system';
-}
-
 class Theme {
-  preference = $state<ThemePreference>(load());
+  preference = $state<ThemePreference>(loadSettings().theme);
 
   constructor() {
     this.apply();
@@ -21,7 +14,7 @@ class Theme {
 
   set(value: ThemePreference) {
     this.preference = value;
-    try { localStorage.setItem(KEY, value); } catch { /* se mantiene en memoria */ }
+    writeSetting(localStorage, 'theme', value);
     this.apply();
   }
 

@@ -57,7 +57,13 @@ export function mockTauri(options: MockOptions = {}) {
     await wait(command);
     switch (command) {
       case 'app_info':
-        return { version: '0.1.0', os: 'macOS' };
+        return {
+          version: '0.1.0',
+          os: 'macOS',
+          license: 'MIT',
+          repository: 'https://github.com/programmerbaez/NautilusDB',
+          configPath: '/tmp/nautilusdb-config'
+        };
       case 'list_profiles':
         return currentProfiles;
       case 'connect':
@@ -70,6 +76,27 @@ export function mockTauri(options: MockOptions = {}) {
       }
       case 'execute_query': {
         const query = String(args.query ?? '');
+        const calls = ((globalThis as any).__queryCalls ??= []) as {
+          query: string;
+          page: number;
+          pageSize: number;
+          timeoutSecs: number;
+        }[];
+        const timeoutSecs = Number(args.timeoutSecs ?? 60);
+        calls.push({
+          query,
+          page: Number(args.page ?? 0),
+          pageSize: Number(args.pageSize ?? 500),
+          timeoutSecs
+        });
+        if (/timeout/i.test(query)) {
+          throw {
+            code: 'timeout',
+            message: `La consulta superó los ${timeoutSecs} segundos.`,
+            action: '',
+            detail: ''
+          };
+        }
         if (query.includes('fail')) {
           throw {
             code: 'auth',
@@ -134,7 +161,7 @@ export function mockTauri(options: MockOptions = {}) {
             hasMore: false
           };
         }
-        if (/^\s*(insert|update|delete)\b/i.test(query)) {
+        if (/^\s*(insert|update|delete|drop|truncate)\b/i.test(query)) {
           return { type: 'table', columns: [], rows: [], affected: 3, hasMore: false };
         }
         const page = Number(args.page ?? 0);
@@ -210,7 +237,9 @@ export function mockTauri(options: MockOptions = {}) {
         const title = String(args.options?.title ?? '');
         const fallback = /result|resultado/i.test(title)
           ? '/tmp/nautilus-resultados.json'
-          : '/tmp/nautilus-diagnostico.json';
+          : /ajuste|setting/i.test(title)
+            ? '/tmp/nautilus-ajustes.json'
+            : '/tmp/nautilus-diagnostico.json';
         return options.savePath ?? fallback;
       }
       default:

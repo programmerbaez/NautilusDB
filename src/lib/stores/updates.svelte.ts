@@ -1,22 +1,13 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { checkUpdate, installUpdate } from '$lib/services/tauri-bridge';
 import type { UpdateInfo } from '$lib/types/database';
+import { loadSettings, writeSetting, type UpdateChannel } from './settings';
 
-export type UpdateChannel = 'stable' | 'beta';
+export type { UpdateChannel } from './settings';
 export type UpdateStatus = 'checking' | 'available' | 'upToDate' | 'downloading' | 'installed';
 
-const KEY = 'nautilus.updateChannel';
-
-function loadChannel(): UpdateChannel {
-  try {
-    return localStorage.getItem(KEY) === 'beta' ? 'beta' : 'stable';
-  } catch {
-    return 'stable';
-  }
-}
-
 class Updates {
-  channel = $state<UpdateChannel>(loadChannel());
+  channel = $state<UpdateChannel>(loadSettings().updateChannel);
   checking = $state(false);
   installing = $state(false);
   update = $state<UpdateInfo | null>(null);
@@ -29,11 +20,7 @@ class Updates {
     this.update = null;
     this.status = null;
     this.error = null;
-    try {
-      localStorage.setItem(KEY, channel);
-    } catch {
-      /* se mantiene en memoria */
-    }
+    writeSetting(localStorage, 'updateChannel', channel);
   }
 
   async check(options: { silent?: boolean } = {}) {

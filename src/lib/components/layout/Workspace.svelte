@@ -5,7 +5,6 @@
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
   import DataGrid from '$lib/components/viewers/DataGrid.svelte';
   import JsonTree from '$lib/components/viewers/JsonTree.svelte';
-  import AlertMessage from '$lib/components/ui/AlertMessage.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
@@ -13,6 +12,8 @@
   import { saveExportFile } from '$lib/services/tauri-bridge';
   import { toasts } from '$lib/stores/toast.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
+  import DestructiveConfirmDialog from './DestructiveConfirmDialog.svelte';
+  import { destructiveKind, isSqlEngine, type DestructiveKind } from '$lib/sql/destructive';
   import type { Tab } from '$lib/stores/session.svelte';
 
   let { tab }: { tab: Tab } = $props();
@@ -20,17 +21,25 @@
   let section: HTMLElement;
   let showHistory = $state(false);
   let exporting = $state(false);
-  let exportError = $state<unknown>(null);
+  let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
   const run = () => {
-    exportError = null;
-    return tab.run(editor.current());
+    toasts.dismissKind('error');
+    const query = editor.current();
+    if (workbench.confirmDestructive && isSqlEngine(tab.profile.engine)) {
+      const kind = destructiveKind(query);
+      if (kind) {
+        pendingRun = { query, kind };
+        return;
+      }
+    }
+    return tab.run(query);
   };
 
   async function exportResult() {
     if (!tab.result || exporting) return;
     exporting = true;
-    exportError = null;
+    toasts.dismissKind('error');
     try {
       const contents = resultToJson(tab.result);
       let path: string;
@@ -53,7 +62,7 @@
       }
       toasts.success('workspace.exported', { path });
     } catch (error) {
-      exportError = error;
+      toasts.errorText(errorMessage(error));
     } finally {
       exporting = false;
     }
@@ -129,8 +138,6 @@
         {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
       </div>
     {:else}
-    {#if exportError}<div class="p-3"><AlertMessage message={errorMessage(exportError)} /></div>{/if}
-    {#if tab.error}<div class="p-3"><AlertMessage message={errorMessage(tab.error)} /></div>{/if}
     {#if tab.busy}
       <div class="min-h-0 flex-1 overflow-auto p-3"><Spinner label={t('workspace.running')} /></div>
     {:else if tab.result}
@@ -164,3 +171,13 @@
     {/if}
   </div>
 </section>
+
+{#if pendingRun}
+  <DestructiveConfirmDialog query={pendingRun.query} kind={pendingRun.kind}
+    onconfirm={() => {
+      const query = pendingRun?.query;
+      pendingRun = null;
+      if (query !== undefined) void tab.run(query);
+    }}
+    oncancel={() => (pendingRun = null)} />
+{/if}

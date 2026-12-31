@@ -38,6 +38,15 @@ for (const theme of themes) {
       await expectAccessible(page, `error de consulta (${theme})`);
     });
 
+    test('diálogo de confirmación destructiva', async ({ page }) => {
+      await openApp(page, { theme });
+      await openWorkspace(page);
+      await runQuery(page, 'DROP TABLE orders');
+      const dialog = page.getByRole('dialog', { name: 'Confirmar sentencia destructiva' });
+      await expect(dialog).toBeVisible();
+      await expectAccessible(page, `confirmación destructiva (${theme})`);
+    });
+
     test('diálogo de nueva conexión', async ({ page }) => {
       await openApp(page, { theme });
       await page.getByRole('button', { name: 'Nueva conexión' }).click();

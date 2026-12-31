@@ -28,21 +28,30 @@ pub async fn execute_query(
     query: String,
     page: usize,
     page_size: usize,
+    timeout_secs: Option<u64>,
 ) -> Result<QueryResult> {
     let started = Instant::now();
+    let timeout_secs = timeout_secs.unwrap_or(60);
     let result: Result<QueryResult> = async {
         if !valid_page_size(page_size) {
             return Err(AppError::Invalid(
                 "Tamaño de página no válido (100, 500, 1000 o 5000).".into(),
             ));
         }
+        if !(1..=600).contains(&timeout_secs) {
+            return Err(AppError::Invalid(
+                "Tiempo de espera no válido (1 a 600 segundos).".into(),
+            ));
+        }
         let driver = driver(&state, &id).await?;
         tokio::time::timeout(
-            Duration::from_secs(60),
+            Duration::from_secs(timeout_secs),
             driver.execute_query(&query, page, page_size),
         )
         .await
-        .map_err(|_| AppError::Timeout("La consulta superó los 60 segundos.".into()))?
+        .map_err(|_| {
+            AppError::Timeout(format!("La consulta superó los {timeout_secs} segundos."))
+        })?
     }
     .await;
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -54,6 +63,7 @@ pub async fn execute_query(
             "duration_ms" => duration_ms,
             "page" => page,
             "page_size" => page_size,
+            "timeout_secs" => timeout_secs,
             "ok" => true,
             "rows" => rows.len(),
             "affected" => affected,
@@ -65,6 +75,7 @@ pub async fn execute_query(
             "duration_ms" => duration_ms,
             "page" => page,
             "page_size" => page_size,
+            "timeout_secs" => timeout_secs,
             "ok" => true,
             "documents" => documents.len(),
         ),
@@ -76,6 +87,7 @@ pub async fn execute_query(
                 "duration_ms" => duration_ms,
                 "page" => page,
                 "page_size" => page_size,
+                "timeout_secs" => timeout_secs,
                 "ok" => false,
                 "code" => error.code().as_str(),
             );
