@@ -6,7 +6,7 @@ use tauri::AppHandle;
 
 use crate::{
     diagnostics,
-    error::Result,
+    error::{AppError, Result},
     log_event,
     updater::{self, UpdateInfo},
 };
@@ -30,6 +30,13 @@ pub fn export_diagnostics(app: AppHandle, path: Option<String>) -> Result<String
         Err(error) => diagnostics::record_error("export_diagnostics", error),
     }
     result
+}
+
+#[tauri::command]
+pub fn save_export_file(path: String, contents: String) -> Result<String> {
+    std::fs::write(&path, contents).map_err(|error| AppError::Storage(error.to_string()))?;
+    log_event!(log::Level::Info, "export_saved", "path" => path);
+    Ok(path)
 }
 
 #[tauri::command]

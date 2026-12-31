@@ -2,15 +2,81 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions},
-    Column, Either, Executor, Row,
+    Column, Either, Executor, Row, TypeInfo, ValueRef,
 };
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::ConnectionProfile,
-    query::{paginated_sql, single_statement, Page, QueryResult},
+    query::{
+        iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
+        QueryResult,
+    },
 };
+
+fn sqlite_kind(type_name: &str) -> CellKind {
+    match type_name.to_ascii_uppercase().as_str() {
+        "BOOLEAN" | "BOOL" => CellKind::Bool,
+        "DATE" | "DATETIME" | "TIMESTAMP" | "TIME" => CellKind::Date,
+        "INTEGER" | "INT4" | "REAL" | "NUMERIC" => CellKind::Number,
+        "BLOB" => CellKind::Binary,
+        _ => CellKind::Text,
+    }
+}
+
+fn sqlite_column(name: &str, type_name: &str) -> ColumnMeta {
+    ColumnMeta::new(name, type_name, sqlite_kind(type_name))
+}
+
+pub(crate) enum SqliteRaw<'a> {
+    Null,
+    Integer(i64),
+    Float(f64),
+    Text(&'a [u8]),
+    Blob(&'a [u8]),
+}
+
+fn looks_like_json(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+}
+
+pub(crate) fn sqlite_cell(type_name: &str, raw: SqliteRaw<'_>) -> Cell {
+    let upper = type_name.to_ascii_uppercase();
+    let boolean = upper == "BOOLEAN" || upper == "BOOL";
+    match raw {
+        SqliteRaw::Null => Cell::Null,
+        SqliteRaw::Integer(value) if boolean => Cell::boolean(value != 0),
+        SqliteRaw::Integer(value) => Cell::number(value.to_string()),
+        SqliteRaw::Float(value) => {
+            let text = if value.is_infinite() {
+                if value.is_sign_positive() {
+                    "Infinity"
+                } else {
+                    "-Infinity"
+                }
+            } else {
+                return Cell::number(value.to_string());
+            };
+            Cell::number(text)
+        }
+        SqliteRaw::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) if matches!(upper.as_str(), "DATE" | "DATETIME" | "TIMESTAMP" | "TIME") => {
+                Cell::date(if upper == "DATETIME" || upper == "TIMESTAMP" {
+                    iso_datetime(text, false)
+                } else {
+                    text.to_string()
+                })
+            }
+            Ok(text) if looks_like_json(text) => Cell::json(text),
+            Ok(text) => Cell::text(text),
+            Err(_) => Cell::binary(bytes),
+        },
+        SqliteRaw::Blob(bytes) => Cell::binary(bytes),
+    }
+}
 
 pub struct SqliteDriver {
     pool: SqlitePool,
@@ -56,16 +122,55 @@ impl SqliteDriver {
                     Either::Left(done) => out.affected += done.rows_affected(),
                     Either::Right(row) => {
                         if out.columns.is_empty() {
-                            out.columns = row.columns().iter().map(|c| c.name().into()).collect();
+                            out.columns = row
+                                .columns()
+                                .iter()
+                                .map(|c| sqlite_column(c.name(), c.type_info().name()))
+                                .collect();
                         }
                         if out.skip > 0 {
                             out.skip -= 1;
                             continue;
                         }
                         let mut values = Vec::with_capacity(row.len());
-                        for i in 0..row.len() {
-                            let bytes = row.try_get_unchecked::<Option<Vec<u8>>, _>(i)?;
-                            values.push(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()));
+                        for (i, column) in out.columns.iter_mut().enumerate().take(row.len()) {
+                            let raw = row.try_get_raw(i)?;
+                            let runtime = raw.type_info();
+                            let runtime_name = runtime.name().to_string();
+                            let is_null = raw.is_null();
+                            drop(raw);
+                            if !is_null && column.type_name == "NULL" {
+                                column.type_name = runtime_name.clone();
+                                column.kind = sqlite_kind(&runtime_name);
+                            }
+                            let declared = column.type_name.clone();
+                            let cell = if is_null {
+                                sqlite_cell(&declared, SqliteRaw::Null)
+                            } else {
+                                match runtime_name.as_str() {
+                                    "INTEGER" => {
+                                        let value = row.try_get_unchecked::<i64, _>(i)?;
+                                        sqlite_cell(&declared, SqliteRaw::Integer(value))
+                                    }
+                                    "REAL" => {
+                                        let value = row.try_get_unchecked::<f64, _>(i)?;
+                                        sqlite_cell(&declared, SqliteRaw::Float(value))
+                                    }
+                                    "TEXT" => {
+                                        let bytes = row.try_get_unchecked::<Vec<u8>, _>(i)?;
+                                        sqlite_cell(&declared, SqliteRaw::Text(&bytes))
+                                    }
+                                    "BLOB" => {
+                                        let bytes = row.try_get_unchecked::<Vec<u8>, _>(i)?;
+                                        sqlite_cell(&declared, SqliteRaw::Blob(&bytes))
+                                    }
+                                    _ => Cell::text(runtime_name.clone()),
+                                }
+                            };
+                            if matches!(cell, Cell::Json { .. }) && column.kind == CellKind::Text {
+                                column.kind = CellKind::Json;
+                            }
+                            values.push(cell);
                         }
                         out.rows.push(values);
                         if out.full() {
@@ -154,8 +259,11 @@ impl DatabaseDriver for SqliteDriver {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{DatabaseDriver, SqliteDriver};
-    use crate::{profiles::ConnectionProfile, query::QueryResult};
+    use super::{sqlite_cell, DatabaseDriver, SqliteDriver, SqliteRaw};
+    use crate::{
+        profiles::ConnectionProfile,
+        query::{Cell, CellKind, QueryResult},
+    };
 
     fn profile(path: &Path) -> ConnectionProfile {
         ConnectionProfile {
@@ -193,11 +301,15 @@ mod tests {
         let QueryResult::Table { rows, has_more, .. } = result else {
             return (Vec::new(), None);
         };
-        let ids = rows
-            .into_iter()
-            .map(|row| row[0].as_deref().unwrap().parse::<i64>().unwrap())
-            .collect();
+        let ids = rows.into_iter().map(|row| number_i64(&row[0])).collect();
         (ids, Some(has_more))
+    }
+
+    fn number_i64(cell: &Cell) -> i64 {
+        match cell {
+            Cell::Number { value } => value.parse().unwrap(),
+            other => panic!("se esperaba un número, llegó {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -252,12 +364,12 @@ mod tests {
             else {
                 panic!("se esperaba una tabla");
             };
-            assert_eq!(columns, vec!["id", "sep"]);
-            assert!(rows.iter().all(|row| row[1].as_deref() == Some(";")));
-            ids.extend(
-                rows.iter()
-                    .map(|row| row[0].as_deref().unwrap().parse::<i64>().unwrap()),
+            assert_eq!(
+                columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                vec!["id", "sep"]
             );
+            assert!(rows.iter().all(|row| row[1] == Cell::text(";")));
+            ids.extend(rows.iter().map(|row| number_i64(&row[0])));
             assert_eq!(has_more, page < 2);
         }
         assert_eq!(ids, (1..=250).collect::<Vec<_>>());
@@ -307,6 +419,94 @@ mod tests {
         );
         assert!(ids.is_empty());
 
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mapea_tipos_sqlite_conservando_valores() {
+        assert_eq!(sqlite_cell("INTEGER", SqliteRaw::Null), Cell::Null);
+        assert_eq!(
+            sqlite_cell("INTEGER", SqliteRaw::Integer(i64::MAX)),
+            Cell::number("9223372036854775807")
+        );
+        assert_eq!(
+            sqlite_cell("BOOLEAN", SqliteRaw::Integer(1)),
+            Cell::boolean(true)
+        );
+        assert_eq!(
+            sqlite_cell("BOOLEAN", SqliteRaw::Integer(0)),
+            Cell::boolean(false)
+        );
+        assert_eq!(
+            sqlite_cell("REAL", SqliteRaw::Float(12.5)),
+            Cell::number("12.5")
+        );
+        assert_eq!(
+            sqlite_cell("DATETIME", SqliteRaw::Text(b"2026-12-30 12:34:56")),
+            Cell::date("2026-12-30T12:34:56")
+        );
+        assert_eq!(
+            sqlite_cell("TEXT", SqliteRaw::Text(br#"{"n":9007199254740993}"#)),
+            Cell::json(r#"{"n":9007199254740993}"#)
+        );
+        assert_eq!(
+            sqlite_cell("TEXT", SqliteRaw::Text(b"texto normal")),
+            Cell::text("texto normal")
+        );
+        assert_eq!(
+            sqlite_cell("TEXT", SqliteRaw::Text(&[0xff, 0x00, 0xfe])),
+            Cell::binary(&[0xff, 0x00, 0xfe])
+        );
+    }
+
+    #[test]
+    fn blob_no_utf8_en_sqlite_se_conserva_y_se_expone_como_binario() {
+        let raw = [0xff, 0x00, 0xfe];
+        let cell = sqlite_cell("BLOB", SqliteRaw::Blob(&raw));
+        assert_eq!(cell, Cell::binary(&raw));
+        assert_eq!(
+            serde_json::to_value(&cell).unwrap(),
+            serde_json::json!({ "kind": "binary", "base64": "/wD+", "length": 3 })
+        );
+    }
+
+    #[tokio::test]
+    async fn consulta_sqlite_devuelve_celdas_tipadas_sin_corromper_blob() {
+        let path =
+            std::env::temp_dir().join(format!("nautilusdb-types-{}.sqlite", uuid::Uuid::new_v4()));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE typed (id INTEGER PRIMARY KEY, flag BOOLEAN, created DATETIME, \
+                 payload BLOB NOT NULL, huge INTEGER, meta JSON); \
+                 INSERT INTO typed VALUES (1, 1, '2026-12-30 12:34:56', X'FF00FE', \
+                 9223372036854775807, '{\"n\":9007199254740993}');",
+            )
+            .await
+            .unwrap();
+        let result = driver
+            .execute_query("SELECT * FROM typed ORDER BY id", 0, 100)
+            .await
+            .unwrap();
+        let QueryResult::Table { columns, rows, .. } = result else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(
+            columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["id", "flag", "created", "payload", "huge", "meta"]
+        );
+        assert_eq!(columns[1].kind, CellKind::Bool);
+        assert_eq!(columns[2].kind, CellKind::Date);
+        assert_eq!(columns[3].kind, CellKind::Binary);
+        let row = &rows[0];
+        assert_eq!(row[0], Cell::number("1"));
+        assert_eq!(row[1], Cell::boolean(true));
+        assert_eq!(row[2], Cell::date("2026-12-30T12:34:56"));
+        assert_eq!(row[3], Cell::binary(&[0xff, 0x00, 0xfe]));
+        assert_eq!(row[4], Cell::number("9223372036854775807"));
+        assert_eq!(row[5], Cell::json(r#"{"n":9007199254740993}"#));
         driver.disconnect().await;
         let _ = std::fs::remove_file(path);
     }

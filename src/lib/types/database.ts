@@ -40,6 +40,23 @@ export interface SshConfig {
   keyPath: string;
 }
 
+export type CellKind = 'null' | 'text' | 'number' | 'bool' | 'json' | 'date' | 'binary';
+
+export type Cell =
+  | { kind: 'null' }
+  | { kind: 'text'; value: string }
+  | { kind: 'number'; value: string }
+  | { kind: 'bool'; value: boolean }
+  | { kind: 'json'; value: string }
+  | { kind: 'date'; value: string }
+  | { kind: 'binary'; base64: string; length: number };
+
+export interface ColumnMeta {
+  name: string;
+  typeName: string;
+  kind: CellKind;
+}
+
 export type QueryResult =
-  | { type: 'table'; columns: string[]; rows: (string | null)[][]; affected: number; hasMore: boolean }
+  | { type: 'table'; columns: ColumnMeta[]; rows: Cell[][]; affected: number; hasMore: boolean }
   | { type: 'documents'; documents: unknown[]; hasMore: boolean };

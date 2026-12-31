@@ -55,7 +55,7 @@ impl ErrorCode {
             Self::Invalid => None,
             Self::Keyring => Some("Desbloquea el llavero del sistema y vuelve a intentarlo."),
             Self::Storage => {
-                Some("Revisa los permisos de la carpeta de configuración de la aplicación.")
+                Some("Revisa los permisos del archivo o de la carpeta de configuración de la aplicación.")
             }
             Self::Update => Some(
                 "Comprueba tu conexión a Internet y que el canal elegido tenga una versión publicada; vuelve a intentarlo en unos minutos.",
@@ -73,7 +73,7 @@ impl ErrorCode {
             Self::Driver => "Error del motor de base de datos",
             Self::Invalid => "",
             Self::Keyring => "Error del llavero del sistema",
-            Self::Storage => "Error de almacenamiento de perfiles",
+            Self::Storage => "Error de almacenamiento",
             Self::Update => "Error al actualizar la aplicación",
         }
     }

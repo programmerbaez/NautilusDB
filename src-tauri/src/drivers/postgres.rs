@@ -4,15 +4,63 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use sqlx::{
     postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode},
-    Column, Either, Executor, Row,
+    Column, Either, Executor, Row, TypeInfo,
 };
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
-    query::{paginated_sql, single_statement, Page, QueryResult},
+    query::{
+        hex_decode, iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta,
+        Page, QueryResult,
+    },
 };
+
+fn pg_kind(type_name: &str) -> CellKind {
+    match type_name {
+        "bool" => CellKind::Bool,
+        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => CellKind::Number,
+        "json" | "jsonb" => CellKind::Json,
+        "date" | "time" | "timetz" | "timestamp" | "timestamptz" => CellKind::Date,
+        "bytea" => CellKind::Binary,
+        _ => CellKind::Text,
+    }
+}
+
+fn pg_column(name: &str, type_name: &str) -> ColumnMeta {
+    ColumnMeta::new(name, type_name, pg_kind(type_name))
+}
+
+/// El protocolo de texto de PostgreSQL conserva números y JSON exactos; `bytea` llega como `\x…`.
+pub(crate) fn pg_cell(type_name: &str, raw: Option<&str>) -> Cell {
+    let Some(raw) = raw else {
+        return Cell::Null;
+    };
+    match pg_kind(type_name) {
+        CellKind::Bool => match raw {
+            "t" | "true" | "1" => Cell::boolean(true),
+            "f" | "false" | "0" => Cell::boolean(false),
+            _ => Cell::text(raw),
+        },
+        CellKind::Number => Cell::number(raw),
+        CellKind::Json => Cell::json(raw),
+        CellKind::Date => Cell::date(match type_name {
+            "timestamp" => iso_datetime(raw, false),
+            "timestamptz" => iso_datetime(raw, true),
+            _ => raw.to_string(),
+        }),
+        CellKind::Binary => match raw
+            .strip_prefix("\\x")
+            .or_else(|| raw.strip_prefix("0x"))
+            .and_then(hex_decode)
+        {
+            Some(bytes) => Cell::binary(&bytes),
+            None => Cell::text(raw),
+        },
+        CellKind::Text | CellKind::Null => Cell::text(raw),
+    }
+}
 
 pub struct PostgresDriver {
     pool: PgPool,
@@ -73,7 +121,11 @@ impl PostgresDriver {
                     Either::Left(done) => out.affected += done.rows_affected(),
                     Either::Right(row) => {
                         if out.columns.is_empty() {
-                            out.columns = row.columns().iter().map(|c| c.name().into()).collect();
+                            out.columns = row
+                                .columns()
+                                .iter()
+                                .map(|c| pg_column(c.name(), c.type_info().name()))
+                                .collect();
                         }
                         if out.skip > 0 {
                             out.skip -= 1;
@@ -81,7 +133,13 @@ impl PostgresDriver {
                         }
                         let mut values = Vec::with_capacity(row.len());
                         for i in 0..row.len() {
-                            values.push(row.try_get_unchecked::<Option<String>, _>(i)?);
+                            let raw = row.try_get_unchecked::<Option<String>, _>(i)?;
+                            let type_name = out
+                                .columns
+                                .get(i)
+                                .map(|c| c.type_name.as_str())
+                                .unwrap_or("");
+                            values.push(pg_cell(type_name, raw.as_deref()));
                         }
                         out.rows.push(values);
                         if out.full() {
@@ -167,5 +225,51 @@ impl DatabaseDriver for PostgresDriver {
 
     async fn disconnect(&self) {
         self.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pg_cell, pg_column};
+    use crate::query::{Cell, CellKind};
+
+    #[test]
+    fn mapea_tipos_postgres_conservando_valores() {
+        assert_eq!(
+            pg_cell("int8", Some("-9223372036854775808")),
+            Cell::number("-9223372036854775808")
+        );
+        assert_eq!(
+            pg_cell("numeric", Some("90071992547409931234567890.123456789")),
+            Cell::number("90071992547409931234567890.123456789")
+        );
+        assert_eq!(pg_cell("bool", Some("t")), Cell::boolean(true));
+        assert_eq!(pg_cell("bool", Some("f")), Cell::boolean(false));
+        assert_eq!(
+            pg_cell("jsonb", Some(r#"{"n":9007199254740993}"#)),
+            Cell::json(r#"{"n":9007199254740993}"#)
+        );
+        assert_eq!(
+            pg_cell("date", Some("2026-12-30")),
+            Cell::date("2026-12-30")
+        );
+        assert_eq!(
+            pg_cell("timestamptz", Some("2026-12-30 12:34:56.5+00")),
+            Cell::date("2026-12-30T12:34:56.5+00:00")
+        );
+        assert_eq!(pg_cell("text", None), Cell::Null);
+        assert_eq!(pg_cell("text", Some("hola")), Cell::text("hola"));
+        assert_eq!(pg_column("flag", "bool").kind, CellKind::Bool);
+        assert_eq!(pg_column("data", "bytea").kind, CellKind::Binary);
+    }
+
+    #[test]
+    fn bytea_no_utf8_se_decodifica_a_binario_sin_perdida() {
+        let cell = pg_cell("bytea", Some(r"\xff00fe"));
+        assert_eq!(cell, Cell::binary(&[0xff, 0x00, 0xfe]));
+        assert_eq!(
+            serde_json::to_value(&cell).unwrap(),
+            serde_json::json!({ "kind": "binary", "base64": "/wD+", "length": 3 })
+        );
     }
 }

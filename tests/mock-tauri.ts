@@ -91,6 +91,49 @@ export function mockTauri(options: MockOptions = {}) {
             hasMore: false
           };
         }
+        if (/typed/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'id', typeName: 'bigint', kind: 'number' },
+              { name: 'cliente', typeName: 'text', kind: 'text' },
+              { name: 'nota', typeName: 'text', kind: 'text' },
+              { name: 'activo', typeName: 'boolean', kind: 'bool' },
+              { name: 'creado', typeName: 'timestamptz', kind: 'date' },
+              { name: 'meta', typeName: 'jsonb', kind: 'json' },
+              { name: 'payload', typeName: 'bytea', kind: 'binary' },
+              { name: 'grande', typeName: 'numeric', kind: 'number' }
+            ],
+            rows: [
+              [
+                { kind: 'number', value: '1' },
+                { kind: 'text', value: 'Ana' },
+                { kind: 'null' },
+                { kind: 'bool', value: true },
+                { kind: 'date', value: '2026-12-30T12:34:56+00:00' },
+                {
+                  kind: 'json',
+                  value:
+                    '{"n":9007199254740993,"activo":true,"extra":{"a":1,"b":[2,3]},"bin":{"$binary":{"base64":"/wD+","length":3}}}'
+                },
+                { kind: 'binary', base64: '/wD+', length: 3 },
+                { kind: 'number', value: '90071992547409931234567890.123456789' }
+              ],
+              [
+                { kind: 'number', value: '2' },
+                { kind: 'text', value: 'Luis' },
+                { kind: 'text', value: 'Nota con texto' },
+                { kind: 'bool', value: false },
+                { kind: 'date', value: '2026-12-30T00:00:00+00:00' },
+                { kind: 'json', value: '{"vacia":true,"lista":[1,2]}' },
+                { kind: 'binary', base64: '', length: 0 },
+                { kind: 'number', value: '9223372036854775807' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false
+          };
+        }
         if (/^\s*(insert|update|delete)\b/i.test(query)) {
           return { type: 'table', columns: [], rows: [], affected: 3, hasMore: false };
         }
@@ -102,16 +145,27 @@ export function mockTauri(options: MockOptions = {}) {
         const rows = Array.from({ length: count }, (_, i) => {
           const id = offset + i + 1;
           return [
-            String(id),
-            ['Ana', 'Luis', 'Marta'][i % 3],
-            i % 4 === 0 ? null : ['pending', 'paid', 'shipped'][i % 3],
-            String((i + 1) * 12.5),
-            `Nota larga ${id} para probar el truncado y el desplazamiento horizontal`
+            { kind: 'number', value: String(id) },
+            { kind: 'text', value: ['Ana', 'Luis', 'Marta'][i % 3] },
+            i % 4 === 0
+              ? { kind: 'null' }
+              : { kind: 'text', value: ['pending', 'paid', 'shipped'][i % 3] },
+            { kind: 'number', value: String((i + 1) * 12.5) },
+            {
+              kind: 'text',
+              value: `Nota larga ${id} para probar el truncado y el desplazamiento horizontal`
+            }
           ];
         });
         return {
           type: 'table',
-          columns: ['id', 'cliente', 'estado', 'total', 'notas'],
+          columns: [
+            { name: 'id', typeName: 'bigint', kind: 'number' },
+            { name: 'cliente', typeName: 'text', kind: 'text' },
+            { name: 'estado', typeName: 'text', kind: 'text' },
+            { name: 'total', typeName: 'numeric', kind: 'number' },
+            { name: 'notas', typeName: 'text', kind: 'text' }
+          ],
           rows,
           affected: 0,
           hasMore: offset + rows.length < total
@@ -139,13 +193,26 @@ export function mockTauri(options: MockOptions = {}) {
         return 7;
       case 'export_diagnostics':
         return args.path ?? options.savePath ?? '/tmp/nautilus-diagnostico.json';
+      case 'save_export_file': {
+        const files = ((globalThis as any).__exportedFiles ??= []) as {
+          path: string;
+          contents: string;
+        }[];
+        files.push({ path: String(args.path), contents: String(args.contents) });
+        return String(args.path);
+      }
       case 'check_update':
       case 'install_update':
         return null;
       case 'plugin:dialog|open':
         return options.openPath ?? null;
-      case 'plugin:dialog|save':
-        return options.savePath ?? '/tmp/nautilus-diagnostico.json';
+      case 'plugin:dialog|save': {
+        const title = String(args.options?.title ?? '');
+        const fallback = /result|resultado/i.test(title)
+          ? '/tmp/nautilus-resultados.json'
+          : '/tmp/nautilus-diagnostico.json';
+        return options.savePath ?? fallback;
+      }
       default:
         throw new Error(`Comando no simulado: ${command}`);
     }

@@ -168,6 +168,13 @@ const esMessages = {
   'workspace.splitterAria': 'Redimensionar editor y resultados',
   'workspace.resultsAria': 'Resultados',
   'workspace.limitNotice': 'Se muestran los primeros {limit} resultados. Usa Siguiente para ver más o cambia el tamaño de página en Ajustes.',
+  'workspace.export': 'Exportar JSON',
+  'workspace.exporting': 'Exportando…',
+  'workspace.exportDialogTitle': 'Exportar resultados',
+  'workspace.exportFileName': 'nautilus-resultados.json',
+  'workspace.exportFilter': 'Resultados JSON',
+  'workspace.exportTitle': 'Exporta columnas, tipos y valores exactos de la página actual',
+  'workspace.exported': 'Resultados exportados en {path}',
 
   'tabs.aria': 'Pestañas',
   'tabs.title': '{title} en {profile}',
@@ -175,7 +182,12 @@ const esMessages = {
   'tabs.new': 'Nueva pestaña',
 
   'grid.aria': 'Resultados de la consulta',
-  'grid.null': 'NULL'
+  'grid.null': 'NULL',
+  'grid.copied': 'Celda copiada al portapapeles.',
+  'grid.copyFailed': 'No se pudo copiar la celda.',
+  'grid.jsonPanel': 'Contenido JSON de {column}',
+  'grid.jsonPanelTitle': 'JSON · {column}',
+  'grid.closeJson': 'Cerrar JSON'
 } as const;
 
 export type MessageKey = keyof typeof esMessages;
@@ -348,6 +360,13 @@ const enMessages: Record<MessageKey, string> = {
   'workspace.splitterAria': 'Resize editor and results',
   'workspace.resultsAria': 'Results',
   'workspace.limitNotice': 'Showing the first {limit} results. Use Next to see more or change the page size in Settings.',
+  'workspace.export': 'Export JSON',
+  'workspace.exporting': 'Exporting…',
+  'workspace.exportDialogTitle': 'Export results',
+  'workspace.exportFileName': 'nautilus-results.json',
+  'workspace.exportFilter': 'JSON results',
+  'workspace.exportTitle': 'Export columns, types, and exact values from the current page',
+  'workspace.exported': 'Results exported to {path}',
 
   'tabs.aria': 'Tabs',
   'tabs.title': '{title} on {profile}',
@@ -355,7 +374,12 @@ const enMessages: Record<MessageKey, string> = {
   'tabs.new': 'New tab',
 
   'grid.aria': 'Query results',
-  'grid.null': 'NULL'
+  'grid.null': 'NULL',
+  'grid.copied': 'Cell copied to clipboard.',
+  'grid.copyFailed': 'Could not copy the cell.',
+  'grid.jsonPanel': 'JSON content of {column}',
+  'grid.jsonPanelTitle': 'JSON · {column}',
+  'grid.closeJson': 'Close JSON'
 };
 
 export interface HelpShortcut {
@@ -389,6 +413,8 @@ const esHelp: HelpContent = {
     { keys: '← / →', description: 'Cambia de pestaña en la barra de pestañas.' },
     { keys: 'Supr', description: 'Cierra la pestaña enfocada en la barra de pestañas.' },
     { keys: '↑ / ↓ / Inicio / Fin', description: 'Recorre los objetos del explorador y las celdas de resultados.' },
+    { keys: 'Ctrl/Cmd + C', description: 'Copia la celda activa con su valor exacto; los binarios se copian en hexadecimal.' },
+    { keys: 'Enter / Espacio', description: 'Pliega o despliega una celda JSON en la cuadrícula.' },
     { keys: 'Ctrl/Cmd + Enter', description: 'Ejecuta la selección o todo el editor.' },
     { keys: 'Ctrl/Cmd + ,', description: 'Abre Ajustes.' },
     { keys: 'F1', description: 'Abre esta ayuda.' }
@@ -470,6 +496,14 @@ const esHelp: HelpContent = {
       ]
     },
     {
+      title: 'Resultados tipados',
+      paragraphs: [
+        'La cuadrícula distingue NULL, texto, números, booleanos, JSON, fechas y binarios. Los números grandes y decimales se muestran como texto exacto para no perder precisión.',
+        'Los binarios se muestran en hexadecimal y el detalle incluye base64 y tamaño; al copiar una celda binaria se copia el hexadecimal completo. Las celdas JSON se despliegan con clic o con Enter/Espacio.',
+        '«Exportar JSON» guarda la página actual con metadatos de columna y celdas tipadas (incluido base64 para binarios) sin redondear números.'
+      ]
+    },
+    {
       title: 'Registros y diagnóstico',
       paragraphs: [
         'Los registros locales se escriben en la carpeta de configuración de la app (logs/nautilus.log) con rotación de 1 MiB y 3 copias, y redacción de contraseñas, tokens y claves.',
@@ -488,6 +522,8 @@ const enHelp: HelpContent = {
     { keys: '← / →', description: 'Switch tabs in the tab bar.' },
     { keys: 'Delete', description: 'Close the focused tab in the tab bar.' },
     { keys: '↑ / ↓ / Home / End', description: 'Move through explorer objects and result cells.' },
+    { keys: 'Ctrl/Cmd + C', description: 'Copy the active cell with its exact value; binaries are copied as hexadecimal.' },
+    { keys: 'Enter / Space', description: 'Collapse or expand a JSON cell in the grid.' },
     { keys: 'Ctrl/Cmd + Enter', description: 'Run the selection or the whole editor.' },
     { keys: 'Ctrl/Cmd + ,', description: 'Open Settings.' },
     { keys: 'F1', description: 'Open this help.' }
@@ -569,6 +605,14 @@ const enHelp: HelpContent = {
       ]
     },
     {
+      title: 'Typed results',
+      paragraphs: [
+        'The grid distinguishes NULL, text, numbers, booleans, JSON, dates, and binaries. Large integers and decimals are shown as exact text so precision is not lost.',
+        'Binaries are shown in hexadecimal and their details include base64 and size; copying a binary cell copies the full hexadecimal value. JSON cells expand with a click or Enter/Space.',
+        '“Export JSON” saves the current page with column metadata and typed cells (including base64 for binaries) without rounding numbers.'
+      ]
+    },
+    {
       title: 'Logs and diagnostics',
       paragraphs: [
         'Local logs are written to the app configuration folder (logs/nautilus.log) with 1 MiB rotation and 3 backups, redacting passwords, tokens, and keys.',
@@ -630,8 +674,8 @@ const esErrors: Record<ErrorCodeKey, ErrorEntry> = {
     action: 'Desbloquea el llavero del sistema y vuelve a intentarlo.'
   },
   storage: {
-    title: 'Error de almacenamiento de perfiles',
-    action: 'Revisa los permisos de la carpeta de configuración de la aplicación.'
+    title: 'Error de almacenamiento',
+    action: 'Revisa los permisos del archivo o de la carpeta de configuración de la aplicación.'
   },
   update: {
     title: 'Error al actualizar la aplicación',
@@ -671,8 +715,8 @@ const enErrors: Record<ErrorCodeKey, ErrorEntry> = {
     action: 'Unlock the system keychain and try again.'
   },
   storage: {
-    title: 'Profile storage error',
-    action: 'Check the permissions of the application configuration folder.'
+    title: 'Storage error',
+    action: 'Check the permissions of the file or the application configuration folder.'
   },
   update: {
     title: 'Application update error',

@@ -7,7 +7,7 @@ Cliente de escritorio open source para PostgreSQL, MariaDB/MySQL, SQLite, MongoD
 - **Llavero del sistema:** las contraseñas y los secretos SSH se guardan en el llavero del SO; nunca en el archivo de perfiles.
 - **Explorador de objetos:** tablas, vistas, colecciones y claves, con filtro, recarga, desconexión y apertura en pestañas.
 - **Editor de consultas:** resaltado por motor, ejecución de la selección o de todo el texto (`Ctrl/Cmd+Enter`) e historial por conexión.
-- **Resultados:** cuadrícula virtualizada o árbol JSON, con paginación configurable (100, 500, 1000 o 5000 filas o documentos; 500 por defecto) y `LIMIT/OFFSET` en servidor para consultas SQL `SELECT`.
+- **Resultados tipados:** cuadrícula virtualizada o árbol JSON que distingue `NULL`, texto, números, booleanos, JSON, fechas y binarios; conserva enteros grandes y decimales exactos, muestra binarios en hexadecimal/base64 y permite copiar celdas y exportar la página a JSON con tipos y valores exactos. Incluye paginación configurable (100, 500, 1000 o 5000 filas o documentos; 500 por defecto) y `LIMIT/OFFSET` en servidor para consultas SQL `SELECT`.
 - **Importación:** ejecuta scripts `.sql` (hasta 50 MB) en conexiones SQL y abre archivos SQLite existentes como conexión.
 - **Idioma:** español e inglés, con detección del idioma del sistema y selector en **Ajustes** (`Ctrl/Cmd+,`).
 - **Ayuda integrada:** atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts` y TLS (`F1`).
@@ -35,15 +35,21 @@ Los checksums `SHA256SUMS-*.txt` se adjuntan a cada borrador para verificar las 
 1. Crea una conexión con **+** en el panel **Conexiones**, elige el motor y pulsa **Probar** antes de guardar.
 2. Conecta desde el panel lateral; las tablas, vistas, colecciones o claves aparecen bajo la conexión.
 3. Abre un objeto o escribe una consulta en el editor y pulsa **Ejecutar** (`Ctrl/Cmd+Enter` ejecuta la selección si existe).
-4. Usa **Historial** para recuperar consultas de la conexión, **Anterior/Siguiente** para paginar y el separador para redimensionar el editor.
+4. Usa **Historial** para recuperar consultas de la conexión, **Anterior/Siguiente** para paginar, **Exportar JSON** para guardar la página actual y el separador para redimensionar el editor.
 
 La interfaz está disponible en español e inglés. **Ajustes** permite cambiar el tema, el idioma (o seguir el del sistema) y el tamaño de página de los resultados; cuando hay más resultados se muestra un aviso de límite con la indicación de usar **Siguiente** o cambiar el tamaño. **Ayuda** (`F1`) incluye los atajos, la sintaxis de cada motor y una guía de solución de problemas.
+
+### Resultados tipados
+- **Categorías:** cada celda viaja con su tipo (`null`, `text`, `number`, `bool`, `json`, `date`, `binary`) y cada columna con su nombre, tipo del motor y categoría. Los números se transmiten como texto exacto para no perder precisión más allá de 2^53; las fechas se normalizan a ISO 8601.
+- **Binarios:** `bytea`/BLOB y bytes no UTF-8 se conservan sin pérdida en base64; la cuadrícula los muestra en hexadecimal (`0x…`) y el detalle incluye base64 y tamaño. `Ctrl/Cmd+C` copia la celda activa con su valor exacto (hexadecimal completo para binarios).
+- **JSON:** las celdas JSON se despliegan con clic o `Enter`/`Espacio` en un panel plegable que conserva los números grandes y reconoce objetos `$binary`/`$date` de MongoDB y Redis.
+- **Exportación:** **Exportar JSON** guarda un documento `nautilusdb-result` con columnas, celdas tipadas y base64 para binarios; en la vista previa sin backend descarga el archivo desde el navegador.
 
 ### Accesibilidad y teclado
 - **Foco:** todos los controles muestran un contorno visible al enfocarse con teclado y el primer `Tab` activa el enlace **Saltar al contenido principal**.
 - **Explorador:** `↑`/`↓`, `Inicio`/`Fin` recorren los objetos y `Enter` los abre; las confirmaciones de borrado e importación devuelven el foco al control de origen.
 - **Pestañas:** `←`/`→`, `Inicio`/`Fin` cambian de pestaña y `Supr`/`Retroceso` la cierran; el foco pasa a la pestaña vecina o al contenido principal.
-- **Cuadrícula:** `↑`/`↓`/`←`/`→`, `Av Pág`/`Re Pág`, `Inicio`/`Fin` y `Ctrl+Inicio`/`Ctrl+Fin` recorren filas y columnas virtualizadas.
+- **Cuadrícula:** `↑`/`↓`/`←`/`→`, `Av Pág`/`Re Pág`, `Inicio`/`Fin` y `Ctrl+Inicio`/`Ctrl+Fin` recorren filas y columnas virtualizadas; `Ctrl/Cmd+C` copia la celda activa y `Enter`/`Espacio` despliega las celdas JSON.
 - **Separador:** `↑`/`↓` ajustan la división un 2 %, `Shift+↑`/`Shift+↓` un 10 % e `Inicio`/`Fin` la llevan a los extremos.
 - **Diálogos y listas:** `Escape` cierra el diálogo o la lista desplegable, el foco queda atrapado dentro del diálogo modal y vuelve al control que lo abrió; los selectores funcionan con flechas, `Inicio`/`Fin`, `Enter`/`Espacio` y `Tab`.
 - **Estados:** la carga usa esqueletos e indicadores con `role="status"`, los errores usan `role="alert"` y las acciones confirman con notificaciones cerrables.
@@ -62,12 +68,12 @@ La interfaz está disponible en español e inglés. **Ajustes** permite cambiar 
 - **Importación `.sql`:** máximo 50 MB y solo en conexiones PostgreSQL, MariaDB/MySQL o SQLite. El script se ejecuta tal cual, sin vista previa ni confirmación por sentencia; si una sentencia falla, las anteriores pueden haber quedado aplicadas según el motor y las transacciones del propio script. Al terminar se intenta revertir una transacción que el script haya dejado abierta. No se importan `.sql` en MongoDB ni Redis.
 - **SQLite:** solo abre archivos existentes (nunca crea una base nueva). Las sentencias de un script se ejecutan con la conexión SQLite única.
 - **MongoDB:** consulta JSON con `collection` obligatoria; usa conexión directa al host indicado y autentica contra `admin` si hay usuario. Devuelve hasta el tamaño de página configurado (100, 500, 1000 o 5000; 500 por defecto) documentos por página y no admite replica sets/SRV ni transacciones.
-- **Redis:** `SCAN` se detiene tras 1000 iteraciones o al reunir 500 claves; si hay más, se muestra el aviso «… hay más claves». Los valores binarios se convierten a texto perdiendo bytes no UTF-8. La paginación solo aplica a `LRANGE`, `SMEMBERS`, `ZRANGE`, `HGETALL`, `HKEYS`, `HVALS` y `KEYS`.
+- **Redis:** `SCAN` se detiene tras 1000 iteraciones o al reunir 500 claves; si hay más, se muestra el aviso «… hay más claves». Los valores binarios se representan como `{"$binary": {"base64": "…", "length": N}}` sin perder bytes; los nombres de clave no UTF-8 se sustituyen al listar objetos. La paginación solo aplica a `LRANGE`, `SMEMBERS`, `ZRANGE`, `HGETALL`, `HKEYS`, `HVALS` y `KEYS`.
 - **Historial:** hasta 200 entradas en total, guardadas sin cifrar en el almacenamiento local de la vista web. Se omiten las consultas que coinciden con patrones de credenciales (`password`, `identified by`, `auth`, `hello`, `config set`), pero es un filtro heurístico: no escribas secretos en el editor.
 - **SSH:** solo acepta servidores presentes en `~/.ssh/known_hosts`; no admite teclado interactivo, agente SSH, 2FA ni añadir huellas desde la app. El modo «Verificar certificado» (`verify-full`) no se puede usar con túnel SSH.
 - **TLS/SSL:** el modo **Preferir SSL** solo existe para PostgreSQL y MariaDB/MySQL. **Exigir SSL** cifra sin validar el certificado del servidor (en MongoDB y Redis permite certificados no válidos). **Verificar certificado** valida el certificado y el nombre del host, falla con autofirmados y no se puede combinar con túnel SSH. No hay interfaz para CA personalizadas, certificados de cliente ni huellas TLS.
 - **Actualizaciones:** requieren conexión a Internet y una clave pública válida en `plugins.updater.pubkey`. Comprueban el manifiesto del canal al arrancar (2,5 s después) y desde **Acerca de**. En Linux instalan según el formato en uso (AppImage, deb o rpm); deb/rpm pueden pedir permisos de administrador. La app se reinicia al terminar.
-- **Resultados:** los valores se muestran como texto o `NULL`; no hay edición de celdas, exportación de resultados ni transacciones interactivas.
+- **Resultados:** no hay edición de celdas ni transacciones interactivas; la exportación JSON guarda la página visible, no todo el conjunto paginado. Los objetos de tipos compuestos o personalizados que el motor no reconoce se muestran como texto.
 - **Vista previa en navegador:** sin backend Tauri no hay conexiones, llavero, actualizaciones ni exportación de diagnóstico; solo se muestra la interfaz.
 
 ## Seguridad

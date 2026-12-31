@@ -29,6 +29,8 @@ export const defaultQuery = (id: string, schema: string, name: string) =>
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });
 export const exportDiagnostics = (path: string | null) =>
   invoke<string>('export_diagnostics', { path });
+export const saveExportFile = (path: string, contents: string) =>
+  invoke<string>('save_export_file', { path, contents });
 export const checkUpdate = (channel: 'stable' | 'beta') =>
   isTauri() ? invoke<UpdateInfo | null>('check_update', { channel }) : Promise.resolve(null);
 export const installUpdate = (channel: 'stable' | 'beta') =>

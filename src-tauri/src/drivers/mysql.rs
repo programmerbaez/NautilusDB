@@ -4,15 +4,74 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use sqlx::{
     mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlSslMode},
-    Column, Either, Executor, Row,
+    Column, Either, Executor, Row, TypeInfo,
 };
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
-    query::{paginated_sql, single_statement, Page, QueryResult},
+    query::{
+        iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
+        QueryResult,
+    },
 };
+
+fn mysql_base_type(type_name: &str) -> &str {
+    type_name.split_whitespace().next().unwrap_or("")
+}
+
+fn mysql_kind(type_name: &str) -> CellKind {
+    let upper = type_name.to_ascii_uppercase();
+    match mysql_base_type(&upper) {
+        "BOOLEAN" => CellKind::Bool,
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" | "DECIMAL"
+        | "NUMERIC" | "FLOAT" | "DOUBLE" | "REAL" | "YEAR" => CellKind::Number,
+        "JSON" => CellKind::Json,
+        "DATE" | "DATETIME" | "TIMESTAMP" | "TIME" => CellKind::Date,
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT"
+        | "GEOMETRY" => CellKind::Binary,
+        _ => CellKind::Text,
+    }
+}
+
+fn mysql_column(name: &str, type_name: &str) -> ColumnMeta {
+    ColumnMeta::new(name, type_name, mysql_kind(type_name))
+}
+
+/// El protocolo de texto de MySQL entrega los bytes crudos de cada columna en orden de columnas.
+pub(crate) fn mysql_cell(type_name: &str, raw: Option<&[u8]>) -> Cell {
+    let Some(bytes) = raw else {
+        return Cell::Null;
+    };
+    let upper = type_name.to_ascii_uppercase();
+    let base = mysql_base_type(&upper);
+    match mysql_kind(&upper) {
+        CellKind::Bool => match bytes {
+            b"0" | b"false" | b"FALSE" => Cell::boolean(false),
+            b"1" | b"true" | b"TRUE" => Cell::boolean(true),
+            _ => Cell::text_or_binary(bytes),
+        },
+        CellKind::Number => match std::str::from_utf8(bytes) {
+            Ok(text) => Cell::number(text),
+            Err(_) => Cell::binary(bytes),
+        },
+        CellKind::Json => match std::str::from_utf8(bytes) {
+            Ok(text) => Cell::json(text),
+            Err(_) => Cell::binary(bytes),
+        },
+        CellKind::Date => match std::str::from_utf8(bytes) {
+            Ok(text) => Cell::date(if base == "DATE" || base == "TIME" {
+                text.to_string()
+            } else {
+                iso_datetime(text, false)
+            }),
+            Err(_) => Cell::binary(bytes),
+        },
+        CellKind::Binary => Cell::binary(bytes),
+        CellKind::Text | CellKind::Null => Cell::text_or_binary(bytes),
+    }
+}
 
 pub struct MySqlDriver {
     pool: MySqlPool,
@@ -72,7 +131,11 @@ impl MySqlDriver {
                     Either::Left(done) => out.affected += done.rows_affected(),
                     Either::Right(row) => {
                         if out.columns.is_empty() {
-                            out.columns = row.columns().iter().map(|c| c.name().into()).collect();
+                            out.columns = row
+                                .columns()
+                                .iter()
+                                .map(|c| mysql_column(c.name(), c.type_info().name()))
+                                .collect();
                         }
                         if out.skip > 0 {
                             out.skip -= 1;
@@ -81,7 +144,12 @@ impl MySqlDriver {
                         let mut values = Vec::with_capacity(row.len());
                         for i in 0..row.len() {
                             let bytes = row.try_get_unchecked::<Option<Vec<u8>>, _>(i)?;
-                            values.push(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()));
+                            let type_name = out
+                                .columns
+                                .get(i)
+                                .map(|c| c.type_name.as_str())
+                                .unwrap_or("");
+                            values.push(mysql_cell(type_name, bytes.as_deref()));
                         }
                         out.rows.push(values);
                         if out.full() {
@@ -168,5 +236,51 @@ impl DatabaseDriver for MySqlDriver {
 
     async fn disconnect(&self) {
         self.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mysql_cell, mysql_column};
+    use crate::query::{Cell, CellKind};
+
+    #[test]
+    fn mapea_tipos_mysql_conservando_valores() {
+        assert_eq!(mysql_cell("BOOLEAN", Some(b"1")), Cell::boolean(true));
+        assert_eq!(mysql_cell("BOOLEAN", Some(b"0")), Cell::boolean(false));
+        assert_eq!(
+            mysql_cell("BIGINT UNSIGNED", Some(b"18446744073709551615")),
+            Cell::number("18446744073709551615")
+        );
+        assert_eq!(
+            mysql_cell("DECIMAL", Some(b"90071992547409931234567890.123456789")),
+            Cell::number("90071992547409931234567890.123456789")
+        );
+        assert_eq!(
+            mysql_cell("DATETIME", Some(b"2026-12-30 12:34:56.123456")),
+            Cell::date("2026-12-30T12:34:56.123456")
+        );
+        assert_eq!(
+            mysql_cell("JSON", Some(br#"{"n":9007199254740993}"#)),
+            Cell::json(r#"{"n":9007199254740993}"#)
+        );
+        assert_eq!(mysql_cell("VARCHAR", Some(b"hola")), Cell::text("hola"));
+        assert_eq!(mysql_cell("VARCHAR", None), Cell::Null);
+        assert_eq!(mysql_column("activo", "BOOLEAN").kind, CellKind::Bool);
+        assert_eq!(mysql_column("datos", "LONGBLOB").kind, CellKind::Binary);
+        assert_eq!(mysql_column("precio", "DECIMAL").kind, CellKind::Number);
+    }
+
+    #[test]
+    fn blob_no_utf8_y_texto_invalido_se_conservan_como_binario() {
+        let bytes = [0xff, 0x00, 0xfe];
+        let blob = mysql_cell("BLOB", Some(&bytes));
+        assert_eq!(blob, Cell::binary(&bytes));
+        assert_eq!(
+            serde_json::to_value(&blob).unwrap(),
+            serde_json::json!({ "kind": "binary", "base64": "/wD+", "length": 3 })
+        );
+        assert_eq!(mysql_cell("TEXT", Some(&bytes)), Cell::binary(&bytes));
+        assert_eq!(mysql_cell("VARBINARY", Some(&bytes)), Cell::binary(&bytes));
     }
 }

@@ -23,7 +23,7 @@ use futures_util::TryStreamExt;
 use nautilusdb_lib::{
     drivers::{connect, DatabaseDriver},
     profiles::{ConnectionProfile, Engine, SslMode},
-    query::QueryResult,
+    query::{Cell, QueryResult},
 };
 use sqlx::{
     mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions},
@@ -157,7 +157,11 @@ async fn measure_new(
         };
         let current: Vec<String> = rows
             .into_iter()
-            .map(|row| row[0].clone().unwrap_or_default())
+            .map(|row| match &row[0] {
+                Cell::Number { value } | Cell::Text { value } => value.clone(),
+                Cell::Null => String::new(),
+                other => format!("{other:?}"),
+            })
             .collect();
         if run == 0 {
             ids = current;

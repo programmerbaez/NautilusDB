@@ -11,7 +11,7 @@ use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, SslMode},
-    query::{safe_numbers, QueryResult},
+    query::{base64_encode, safe_numbers, QueryResult},
 };
 
 /// Comandos que se pueden repetir sin efectos para pasar de página.
@@ -55,13 +55,22 @@ fn split(line: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
+fn bulk_string(bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => json!(text),
+        Err(_) => json!({
+            "$binary": { "base64": base64_encode(bytes), "length": bytes.len() }
+        }),
+    }
+}
+
 fn to_json(reply: Reply) -> Value {
     match reply {
         Reply::Nil => Value::Null,
         Reply::Int(n) => json!(n),
         Reply::Okay => json!("OK"),
         Reply::SimpleString(s) => json!(s),
-        Reply::BulkString(b) => json!(String::from_utf8_lossy(&b)),
+        Reply::BulkString(b) => bulk_string(&b),
         Reply::Array(items) => Value::Array(items.into_iter().map(to_json).collect()),
         other => json!(format!("{other:?}")),
     }
@@ -229,4 +238,19 @@ impl DatabaseDriver for RedisDriver {
     }
 
     async fn disconnect(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conserva_bulk_string_binario_sin_perdida() {
+        assert_eq!(
+            to_json(Reply::BulkString(vec![0xff, 0x00, 0xfe])),
+            json!({ "$binary": { "base64": "/wD+", "length": 3 } })
+        );
+        assert_eq!(to_json(Reply::BulkString(b"hola".to_vec())), json!("hola"));
+        assert_eq!(to_json(Reply::Nil), Value::Null);
+    }
 }

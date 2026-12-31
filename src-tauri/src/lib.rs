@@ -43,6 +43,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::export_diagnostics,
+            commands::save_export_file,
             commands::check_update,
             commands::install_update,
             connections::list_profiles,

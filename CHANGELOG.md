@@ -7,6 +7,11 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Añadido
 
+- Modelo de resultados tipado con `Cell` (`null`, `text`, `number`, `bool`, `json`, `date`, `binary`) y `ColumnMeta` (nombre, tipo del motor y categoría) en `src-tauri/src/query.rs`, serializado al frontend.
+- Decodificación tipada por motor en PostgreSQL (`bytea` desde hexadecimal), MariaDB/MySQL (bytes crudos sin `from_utf8_lossy`, booleanos, fechas ISO, JSON y BLOB) y SQLite (clases de almacenamiento, BLOB no UTF-8, enteros grandes y detección de JSON), conservando precisión numérica y fechas ISO.
+- Renderizado diferenciado en la cuadrícula y el árbol JSON: `NULL`, booleanos, números exactos, fechas legibles, JSON plegable con panel de detalle, binarios en hexadecimal/base64 y copia exacta de la celda activa con `Ctrl/Cmd+C`.
+- Exportación JSON de la página actual con columnas, tipos y celdas exactas (base64 para binarios), mediante el comando `save_export_file` y el botón **Exportar JSON**; descarga directa en la vista previa del navegador.
+- Pruebas Rust de mapeo de tipos por motor (incluidos `bytea`/BLOB no UTF-8 y una consulta de integración SQLite con enteros de 64 bits y JSON) y pruebas Playwright de renderizado tipado, copia exacta, panel JSON accesible y exportación sin pérdida.
 - Accesibilidad WCAG 2.1 AA: navegación completa por teclado del explorador (árbol ARIA), pestañas, cuadrícula virtualizada, separador redimensionable, selectores (listbox), diálogos modales nativos con trampa y restauración de foco, e historial.
 - Enlace **Saltar al contenido principal**, foco visible global, etiquetas accesibles en el editor y regiones con `role="status"`/`role="alert"` y `aria-busy`.
 - Estados consistentes de carga (esqueletos e indicadores), vacío, error y notificaciones toast cerrables.
@@ -32,6 +37,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Los errores serializados del backend incluyen `detail` sin prefijo ni acción para permitir su localización en el frontend.
 - La paginación SQL deja de reenviar y descartar filas en cliente para consultas `SELECT` de una sentencia; mantiene el modo de solo lectura en páginas mayores que 0 y conserva el recorrido clásico para consultas no envolventes o rechazadas por el motor.
 - La ayuda integrada y los límites documentados describen la paginación configurable y el aviso de límite.
+- Redis representa los valores binarios como `$binary` con base64 en lugar de convertirlos a texto perdiendo bytes no UTF-8.
+- Los diálogos y mensajes de ayuda describen los resultados tipados, la copia exacta y la exportación JSON.
 
 ### Documentación
 
@@ -39,6 +46,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe, el job `a11y` de CI y el benchmark de paginación.
 - `docs/pagination-benchmark.md` con metodología, resultados medidos y reproducción del benchmark de paginación.
 - `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, paginación, rendimiento, ayuda y documentación.
+- `README.md` y la ayuda integrada documentan los resultados tipados, la presentación de binarios/fechas/JSON y la exportación.
 
 ## [0.1.0] - 2026-12-30
 

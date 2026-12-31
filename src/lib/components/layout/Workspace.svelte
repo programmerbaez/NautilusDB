@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { save } from '@tauri-apps/plugin-dialog';
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
   import DataGrid from '$lib/components/viewers/DataGrid.svelte';
   import JsonTree from '$lib/components/viewers/JsonTree.svelte';
@@ -7,15 +9,55 @@
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
+  import { resultToJson } from '$lib/results/export';
+  import { saveExportFile } from '$lib/services/tauri-bridge';
+  import { toasts } from '$lib/stores/toast.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
   import type { Tab } from '$lib/stores/session.svelte';
 
   let { tab }: { tab: Tab } = $props();
   let editor: ReturnType<typeof QueryEditor>;
-  const run = () => tab.run(editor.current());
   let section: HTMLElement;
   let showHistory = $state(false);
+  let exporting = $state(false);
+  let exportError = $state<unknown>(null);
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
+  const run = () => {
+    exportError = null;
+    return tab.run(editor.current());
+  };
+
+  async function exportResult() {
+    if (!tab.result || exporting) return;
+    exporting = true;
+    exportError = null;
+    try {
+      const contents = resultToJson(tab.result);
+      let path: string;
+      if (isTauri()) {
+        const chosen = await save({
+          title: t('workspace.exportDialogTitle'),
+          defaultPath: t('workspace.exportFileName'),
+          filters: [{ name: t('workspace.exportFilter'), extensions: ['json'] }]
+        });
+        if (!chosen) return;
+        path = await saveExportFile(chosen, contents);
+      } else {
+        const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = t('workspace.exportFileName');
+        link.click();
+        URL.revokeObjectURL(url);
+        path = link.download;
+      }
+      toasts.success('workspace.exported', { path });
+    } catch (error) {
+      exportError = error;
+    } finally {
+      exporting = false;
+    }
+  }
 
   function drag(event: PointerEvent) {
     if (!event.buttons) return;
@@ -62,6 +104,10 @@
       aria-controls={showHistory ? 'history-panel' : undefined}
       onclick={() => (showHistory = !showHistory)}>{t('workspace.history')}</button>
     <div class="ml-auto flex flex-wrap items-center gap-2">
+      <button type="button" class="btn" disabled={tab.busy || exporting || !tab.result}
+        title={t('workspace.exportTitle')} onclick={exportResult}>
+        {exporting ? t('workspace.exporting') : t('workspace.export')}
+      </button>
       <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
       <button type="button" class="btn" disabled={tab.busy || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
       <button type="button" class="btn" disabled={tab.busy || !tab.result?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>
@@ -83,6 +129,7 @@
         {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
       </div>
     {:else}
+    {#if exportError}<div class="p-3"><AlertMessage message={errorMessage(exportError)} /></div>{/if}
     {#if tab.error}<div class="p-3"><AlertMessage message={errorMessage(tab.error)} /></div>{/if}
     {#if tab.busy}
       <div class="min-h-0 flex-1 overflow-auto p-3"><Spinner label={t('workspace.running')} /></div>

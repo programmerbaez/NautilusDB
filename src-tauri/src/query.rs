@@ -4,6 +4,96 @@ use serde_json::Value;
 pub const DEFAULT_PAGE_SIZE: usize = 500;
 pub const PAGE_SIZES: [usize; 4] = [100, 500, 1000, 5000];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CellKind {
+    Null,
+    Text,
+    Number,
+    Bool,
+    Json,
+    Date,
+    Binary,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Cell {
+    Null,
+    Text { value: String },
+    Number { value: String },
+    Bool { value: bool },
+    Json { value: String },
+    Date { value: String },
+    Binary { base64: String, length: usize },
+}
+
+impl Cell {
+    pub fn text(value: impl Into<String>) -> Self {
+        Self::Text {
+            value: value.into(),
+        }
+    }
+
+    pub fn number(value: impl Into<String>) -> Self {
+        Self::Number {
+            value: value.into(),
+        }
+    }
+
+    pub fn boolean(value: bool) -> Self {
+        Self::Bool { value }
+    }
+
+    pub fn json(value: impl Into<String>) -> Self {
+        Self::Json {
+            value: value.into(),
+        }
+    }
+
+    pub fn date(value: impl Into<String>) -> Self {
+        Self::Date {
+            value: value.into(),
+        }
+    }
+
+    pub fn binary(bytes: &[u8]) -> Self {
+        Self::Binary {
+            base64: base64_encode(bytes),
+            length: bytes.len(),
+        }
+    }
+
+    pub fn text_or_binary(bytes: &[u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::text(text),
+            Err(_) => Self::binary(bytes),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnMeta {
+    pub name: String,
+    pub type_name: String,
+    pub kind: CellKind,
+}
+
+impl ColumnMeta {
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>, kind: CellKind) -> Self {
+        Self {
+            name: name.into(),
+            type_name: type_name.into(),
+            kind,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(
     tag = "type",
@@ -12,8 +102,8 @@ pub const PAGE_SIZES: [usize; 4] = [100, 500, 1000, 5000];
 )]
 pub enum QueryResult {
     Table {
-        columns: Vec<String>,
-        rows: Vec<Vec<Option<String>>>,
+        columns: Vec<ColumnMeta>,
+        rows: Vec<Vec<Cell>>,
         affected: u64,
         has_more: bool,
     },
@@ -26,8 +116,8 @@ pub enum QueryResult {
 /// Acumula solo las filas de la página pedida.
 #[derive(Default)]
 pub struct Page {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
+    pub columns: Vec<ColumnMeta>,
+    pub rows: Vec<Vec<Cell>>,
     pub affected: u64,
     pub skip: usize,
     page_size: usize,
@@ -69,6 +159,67 @@ impl Page {
 
 pub fn valid_page_size(page_size: usize) -> bool {
     PAGE_SIZES.contains(&page_size)
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let value = |byte: u8| -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    };
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        out.push((value(pair[0])? << 4) | value(pair[1])?);
+    }
+    Some(out)
+}
+
+/// Sustituye el separador de fecha/hora por `T` y completa desfases como `+00` a `+00:00`.
+pub fn iso_datetime(raw: &str, with_timezone: bool) -> String {
+    let mut out = raw.replacen(' ', "T", 1);
+    if with_timezone {
+        let bytes = out.as_bytes();
+        if bytes.len() >= 3 {
+            let sign = bytes[bytes.len() - 3];
+            let digits = &bytes[bytes.len() - 2..];
+            if (sign == b'+' || sign == b'-') && digits.iter().all(u8::is_ascii_digit) {
+                out.push_str(":00");
+            }
+        }
+    }
+    out
 }
 
 /// Varias sentencias no se pueden repetir de forma segura para paginar.
@@ -254,7 +405,7 @@ mod tests {
     #[test]
     fn pagina_en_servidor_y_cliente() {
         let mut server = Page::server(2);
-        server.rows = vec![vec![None], vec![None], vec![None]];
+        server.rows = vec![vec![Cell::Null], vec![Cell::Null], vec![Cell::Null]];
         assert!(server.full());
         let QueryResult::Table { rows, has_more, .. } = server.finish(true) else {
             panic!("se esperaba tabla");
@@ -264,7 +415,7 @@ mod tests {
 
         let mut client = Page::new(3, 2);
         assert_eq!(client.skip, 6);
-        client.rows = vec![vec![None], vec![None], vec![None]];
+        client.rows = vec![vec![Cell::Null], vec![Cell::Null], vec![Cell::Null]];
         assert!(client.full());
         let QueryResult::Table { rows, has_more, .. } = client.finish(false) else {
             panic!("se esperaba tabla");
@@ -280,5 +431,82 @@ mod tests {
         }
         assert!(!valid_page_size(0));
         assert!(!valid_page_size(501));
+    }
+
+    #[test]
+    fn serializa_celdas_y_metadatos_sin_perder_precision() {
+        let precision = "90071992547409931234567890.123456789";
+        let number = serde_json::to_value(Cell::number(precision)).unwrap();
+        assert_eq!(
+            number,
+            serde_json::json!({ "kind": "number", "value": precision })
+        );
+
+        let large_int = serde_json::to_value(Cell::number(i64::MAX.to_string())).unwrap();
+        assert_eq!(
+            large_int,
+            serde_json::json!({ "kind": "number", "value": "9223372036854775807" })
+        );
+
+        assert_eq!(
+            serde_json::to_value(Cell::Null).unwrap(),
+            serde_json::json!({ "kind": "null" })
+        );
+        assert_eq!(
+            serde_json::to_value(Cell::boolean(true)).unwrap(),
+            serde_json::json!({ "kind": "bool", "value": true })
+        );
+        assert_eq!(
+            serde_json::to_value(Cell::json(r#"{"n":9007199254740993}"#)).unwrap(),
+            serde_json::json!({ "kind": "json", "value": r#"{"n":9007199254740993}"# })
+        );
+        assert_eq!(
+            serde_json::to_value(Cell::date("2026-12-30T12:34:56+00:00")).unwrap(),
+            serde_json::json!({ "kind": "date", "value": "2026-12-30T12:34:56+00:00" })
+        );
+
+        let binary = Cell::binary(&[0xff, 0x00, 0xfe]);
+        assert_eq!(
+            serde_json::to_value(&binary).unwrap(),
+            serde_json::json!({ "kind": "binary", "base64": "/wD+", "length": 3 })
+        );
+
+        let column =
+            serde_json::to_value(ColumnMeta::new("payload", "bytea", CellKind::Binary)).unwrap();
+        assert_eq!(
+            column,
+            serde_json::json!({ "name": "payload", "typeName": "bytea", "kind": "binary" })
+        );
+    }
+
+    #[test]
+    fn codifica_base64_y_decodifica_hex() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+        assert_eq!(base64_encode(&[0xff, 0x00, 0xfe]), "/wD+");
+        assert_eq!(hex_decode("ff00fe"), Some(vec![0xff, 0x00, 0xfe]));
+        assert_eq!(hex_decode("FF00FE"), Some(vec![0xff, 0x00, 0xfe]));
+        assert_eq!(hex_decode("abc"), None);
+        assert_eq!(hex_decode("zz"), None);
+    }
+
+    #[test]
+    fn normaliza_fechas_iso() {
+        assert_eq!(
+            iso_datetime("2026-12-30 12:34:56.123456", false),
+            "2026-12-30T12:34:56.123456"
+        );
+        assert_eq!(
+            iso_datetime("2026-12-30 12:34:56+00", true),
+            "2026-12-30T12:34:56+00:00"
+        );
+        assert_eq!(
+            iso_datetime("2026-12-30 12:34:56.12-05:30", true),
+            "2026-12-30T12:34:56.12-05:30"
+        );
+        assert_eq!(iso_datetime("2026-12-30", false), "2026-12-30");
     }
 }
