@@ -1,8 +1,9 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { checkUpdate, errorMessage, installUpdate } from '$lib/services/tauri-bridge';
+import { checkUpdate, installUpdate } from '$lib/services/tauri-bridge';
 import type { UpdateInfo } from '$lib/types/database';
 
 export type UpdateChannel = 'stable' | 'beta';
+export type UpdateStatus = 'checking' | 'available' | 'upToDate' | 'downloading' | 'installed';
 
 const KEY = 'nautilus.updateChannel';
 
@@ -19,15 +20,15 @@ class Updates {
   checking = $state(false);
   installing = $state(false);
   update = $state<UpdateInfo | null>(null);
-  status = $state('');
-  error = $state('');
+  status = $state<UpdateStatus | null>(null);
+  error = $state<unknown>(null);
 
   setChannel(channel: UpdateChannel) {
     if (channel === this.channel) return;
     this.channel = channel;
     this.update = null;
-    this.status = '';
-    this.error = '';
+    this.status = null;
+    this.error = null;
     try {
       localStorage.setItem(KEY, channel);
     } catch {
@@ -39,21 +40,19 @@ class Updates {
     if (!isTauri() || this.checking || this.installing) return;
     this.checking = true;
     if (!options.silent) {
-      this.error = '';
-      this.status = 'Buscando actualizaciones…';
+      this.error = null;
+      this.status = 'checking';
     }
     try {
       const found = await checkUpdate(this.channel);
       this.update = found;
       if (!options.silent) {
-        this.status = found
-          ? `Actualización v${found.version} disponible.`
-          : 'Ya tienes la última versión de este canal.';
+        this.status = found ? 'available' : 'upToDate';
       }
     } catch (error) {
       if (!options.silent) {
-        this.error = errorMessage(error);
-        this.status = '';
+        this.error = error;
+        this.status = null;
       }
     } finally {
       this.checking = false;
@@ -63,14 +62,14 @@ class Updates {
   async install() {
     if (!isTauri() || this.installing || !this.update) return;
     this.installing = true;
-    this.error = '';
-    this.status = 'Descargando e instalando la actualización…';
+    this.error = null;
+    this.status = 'downloading';
     try {
       await installUpdate(this.channel);
-      this.status = 'Actualización instalada. Reiniciando…';
+      this.status = 'installed';
     } catch (error) {
-      this.error = errorMessage(error);
-      this.status = '';
+      this.error = error;
+      this.status = null;
       this.installing = false;
     }
   }

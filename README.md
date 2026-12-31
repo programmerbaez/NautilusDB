@@ -3,12 +3,16 @@
 Cliente de escritorio open source para PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis.
 
 ## Funciones
-- Perfiles de conexión con SSL y túnel SSH; contraseñas en el llavero del sistema.
-- Explorador de objetos, pestañas, editor de consultas e historial.
-- Resultados en cuadrícula o árbol JSON, paginados.
-- Importación de scripts `.sql` y apertura de archivos SQLite.
-- Actualizaciones automáticas firmadas con canales estable y beta.
-- Registro local redactado y exportación de diagnóstico desde «Acerca de».
+- **Motores:** PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis, con perfiles de conexión, SSL/TLS y túnel SSH.
+- **Llavero del sistema:** las contraseñas y los secretos SSH se guardan en el llavero del SO; nunca en el archivo de perfiles.
+- **Explorador de objetos:** tablas, vistas, colecciones y claves, con filtro, recarga, desconexión y apertura en pestañas.
+- **Editor de consultas:** resaltado por motor, ejecución de la selección o de todo el texto (`Ctrl/Cmd+Enter`) e historial por conexión.
+- **Resultados:** cuadrícula virtualizada o árbol JSON, con paginación de 500 filas o documentos.
+- **Importación:** ejecuta scripts `.sql` (hasta 50 MB) en conexiones SQL y abre archivos SQLite existentes como conexión.
+- **Idioma:** español e inglés, con detección del idioma del sistema y selector en **Ajustes** (`Ctrl/Cmd+,`).
+- **Ayuda integrada:** atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts` y TLS (`F1`).
+- **Actualizaciones firmadas:** canales estable y beta con verificación de firma antes de instalar.
+- **Observabilidad:** registro local JSON rotado y redactado, y exportación de diagnóstico desde **Acerca de**.
 
 ## Instalación
 Descarga el instalador desde [Releases](https://github.com/programmerbaez/NautilusDB/releases).
@@ -26,8 +30,47 @@ Artefactos por plataforma:
 
 Los checksums `SHA256SUMS-*.txt` se adjuntan a cada borrador para verificar las descargas.
 
+## Uso
+1. Crea una conexión con **+** en el panel **Conexiones**, elige el motor y pulsa **Probar** antes de guardar.
+2. Conecta desde el panel lateral; las tablas, vistas, colecciones o claves aparecen bajo la conexión.
+3. Abre un objeto o escribe una consulta en el editor y pulsa **Ejecutar** (`Ctrl/Cmd+Enter` ejecuta la selección si existe).
+4. Usa **Historial** para recuperar consultas de la conexión, **Anterior/Siguiente** para paginar y el separador para redimensionar el editor.
+
+La interfaz está disponible en español e inglés. **Ajustes** permite cambiar el tema y el idioma (o seguir el del sistema); **Ayuda** (`F1`) incluye los atajos, la sintaxis de cada motor y una guía de solución de problemas.
+
+### Sintaxis rápida
+- **PostgreSQL / MariaDB / MySQL / SQLite:** SQL. Las comillas de identificadores son dobles en PostgreSQL y SQLite, e invertidas en MariaDB/MySQL. Solo se pagina una sentencia.
+- **MongoDB:** documento JSON con `collection` obligatoria y `database`, `filter`, `sort` y `projection` opcionales.
+- **Redis:** un comando por línea (`GET "clave"`, `LRANGE "lista" 0 -1`, `HGETALL "hash"`). No se permiten suscripciones, `MONITOR`, comandos bloqueantes ni `SELECT`; la base se elige en el perfil.
+
+## Límites conocidos
+- **Tiempos de espera:** consulta 60 s por página; conexión 15 s; SSH 10 s (keepalive cada 30 s); selección de servidor MongoDB 10 s; conexión y respuesta Redis 10 s; adquisición de conexión SQL 10 s.
+- **Conexiones:** PostgreSQL/MariaDB usan un pool de hasta 4 conexiones; SQLite usa una sola conexión. No hay botón para cancelar una consulta en curso ni reconexión automática.
+- **Paginación:** 500 filas o documentos por página. Solo las consultas SQL de una sola sentencia se pueden paginar; al paginar se repite la consulta en modo de solo lectura (transacción `READ ONLY` en PostgreSQL/MariaDB y `PRAGMA query_only` en SQLite). Las consultas con varias sentencias, MongoDB y los comandos Redis no paginables solo devuelven la primera página o fallan al intentar paginar.
+- **Importación `.sql`:** máximo 50 MB y solo en conexiones PostgreSQL, MariaDB/MySQL o SQLite. El script se ejecuta tal cual, sin vista previa ni confirmación por sentencia; si una sentencia falla, las anteriores pueden haber quedado aplicadas según el motor y las transacciones del propio script. Al terminar se intenta revertir una transacción que el script haya dejado abierta. No se importan `.sql` en MongoDB ni Redis.
+- **SQLite:** solo abre archivos existentes (nunca crea una base nueva). Las sentencias de un script se ejecutan con la conexión SQLite única.
+- **MongoDB:** consulta JSON con `collection` obligatoria; usa conexión directa al host indicado y autentica contra `admin` si hay usuario. Devuelve hasta 500 documentos por página y no admite replica sets/SRV ni transacciones.
+- **Redis:** `SCAN` se detiene tras 1000 iteraciones o al reunir 500 claves; si hay más, se muestra el aviso «… hay más claves». Los valores binarios se convierten a texto perdiendo bytes no UTF-8. La paginación solo aplica a `LRANGE`, `SMEMBERS`, `ZRANGE`, `HGETALL`, `HKEYS`, `HVALS` y `KEYS`.
+- **Historial:** hasta 200 entradas en total, guardadas sin cifrar en el almacenamiento local de la vista web. Se omiten las consultas que coinciden con patrones de credenciales (`password`, `identified by`, `auth`, `hello`, `config set`), pero es un filtro heurístico: no escribas secretos en el editor.
+- **SSH:** solo acepta servidores presentes en `~/.ssh/known_hosts`; no admite teclado interactivo, agente SSH, 2FA ni añadir huellas desde la app. El modo «Verificar certificado» (`verify-full`) no se puede usar con túnel SSH.
+- **TLS/SSL:** el modo **Preferir SSL** solo existe para PostgreSQL y MariaDB/MySQL. **Exigir SSL** cifra sin validar el certificado del servidor (en MongoDB y Redis permite certificados no válidos). **Verificar certificado** valida el certificado y el nombre del host, falla con autofirmados y no se puede combinar con túnel SSH. No hay interfaz para CA personalizadas, certificados de cliente ni huellas TLS.
+- **Actualizaciones:** requieren conexión a Internet y una clave pública válida en `plugins.updater.pubkey`. Comprueban el manifiesto del canal al arrancar (2,5 s después) y desde **Acerca de**. En Linux instalan según el formato en uso (AppImage, deb o rpm); deb/rpm pueden pedir permisos de administrador. La app se reinicia al terminar.
+- **Resultados:** los valores se muestran como texto o `NULL`; no hay edición de celdas, exportación de resultados ni transacciones interactivas.
+- **Vista previa en navegador:** sin backend Tauri no hay conexiones, llavero, actualizaciones ni exportación de diagnóstico; solo se muestra la interfaz.
+
+## Seguridad
+- **Secretos:** las contraseñas de conexión y los secretos SSH se guardan en el llavero del sistema bajo el servicio `io.github.nautilusdb` (Llavero de acceso en macOS, Administrador de credenciales en Windows, GNOME Keyring o KWallet en Linux). El archivo `connections.json` de la carpeta de configuración solo contiene metadatos del perfil (motor, host, puerto, base, usuario, TLS, SSH y, en SQLite, la ruta del archivo). Al borrar una conexión o marcar **Borrar la contraseña guardada** se eliminan las entradas del llavero.
+- **Túnel SSH:** la clave del servidor SSH se comprueba contra `~/.ssh/known_hosts` y las claves desconocidas se rechazan siempre. La clave privada se lee del sistema de archivos local y su passphrase se guarda en el llavero. El host de la base de datos se resuelve desde el servidor SSH.
+- **TLS:** el tráfico usa los modos elegidos por el usuario; la verificación estricta de certificado y nombre solo se aplica con **Verificar certificado** (salvo la restricción con túnel SSH). Las raíces de confianza del sistema se usan cuando el modo valida certificados.
+- **Ejecución de consultas:** el editor ejecuta las sentencias sin pedir confirmación. La paginación repite la consulta en modo de solo lectura para evitar escrituras duplicadas, pero una consulta en la página 1 puede modificar datos. La importación `.sql` pide confirmación una vez y después ejecuta el script completo.
+- **Registros:** el log local se escribe en `logs/nautilus.log` dentro de la carpeta de configuración, en JSON, con rotación de 1 MiB y 3 copias. Se redactan contraseñas, tokens, claves privadas, cadenas de conexión, cabeceras de autorización y campos sensibles antes de escribir; los eventos registran conexiones, duración de consultas y errores sin datos sensibles.
+- **Diagnóstico:** la exportación JSON (`Acerca de` → **Exportar diagnóstico**) incluye versión, sistema, motores, últimas conexiones y errores recientes redactados, además de 100 líneas del log; se guarda donde el usuario elija y conviene revisarlo antes de compartirlo.
+- **Red:** la app no tiene telemetría. Solo abre conexiones a las bases de datos/SSH configuradas y consulta los manifiestos de actualización de GitHub cuando comprueba actualizaciones.
+- **Datos locales:** tema, idioma, tamaño de letra, división del editor, canal de actualización e historial de consultas se guardan en el almacenamiento local de la vista web sin cifrar. No se guardan contraseñas ahí.
+- **Distribución:** los artefactos de actualización se firman con la clave del proyecto y la app rechaza cualquiera cuya firma no coincida con `plugins.updater.pubkey`. Los instaladores se firman y notarizan en CI cuando existen las credenciales (`APPLE_*`, `WINDOWS_*`); si faltan, el pipeline falla salvo que se defina explícitamente `ALLOW_UNSIGNED_RELEASE=true`.
+
 ## Actualizaciones
-La app comprueba actualizaciones al arrancar y desde «Acerca de» → **Actualizaciones**, donde también se elige el canal:
+La app comprueba actualizaciones al arrancar y desde **Acerca de** → **Actualizaciones**, donde también se elige el canal:
 
 - **Estable:** `https://github.com/programmerbaez/NautilusDB/releases/latest/download/latest.json`
 - **Beta:** `https://github.com/programmerbaez/NautilusDB/releases/download/beta/latest.json` (release rodante que se actualiza al publicar un prerelease).
@@ -38,14 +81,8 @@ Cada artefacto se verifica con la clave pública de `plugins.updater.pubkey` ant
     # Copia el contenido de ~/.tauri/nautilusdb.key.pub en plugins.updater.pubkey
     # de src-tauri/tauri.conf.json y guarda la clave privada como secreto de CI.
 
-## Uso
-- El túnel SSH solo acepta servidores presentes en `~/.ssh/known_hosts`.
-- El editor ejecuta las sentencias sin pedir confirmación.
-- El historial se guarda sin cifrar en el equipo.
-
-## Desarrollo
-Requisitos: Node 22, Rust estable y los [prerrequisitos de Tauri](https://tauri.app/start/prerequisites/).
-En Linux hace falta además `libdbus-1-dev`.
+## Desarrollo y publicación
+Requisitos y comandos básicos: consulta [CONTRIBUTING.md](CONTRIBUTING.md).
 
     npm install
     npm run tauri dev
@@ -53,44 +90,9 @@ En Linux hace falta además `libdbus-1-dev`.
     cargo test --manifest-path src-tauri/Cargo.toml
     cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
-Para compilar un paquete local con artefactos de actualizador hace falta la clave privada de firma:
-
-    TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/nautilusdb.key)" npm run tauri build
-
 El binario admite `--version` y la variable `NAUTILUSDB_SMOKE_TEST=1` (arranca y sale con código 0) para el smoke test de CI.
 
-## Publicar una versión
-El pipeline `.github/workflows/release.yml` se dispara al empujar una etiqueta `v*`, valida que la etiqueta coincida con la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json`, compila en macOS/Windows/Linux, firma, verifica los artefactos y crea un **borrador** de release con notas automáticas y checklist. Nunca publica solo.
-
-1. Actualiza la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json`, y añade la sección en `CHANGELOG.md`.
-2. Actualiza lockfiles: `npm install` y `cargo check --manifest-path src-tauri/Cargo.toml`.
-3. Comprueba la coherencia y la configuración del actualizador: `npm run check:release`.
-4. Haz commit y crea la etiqueta: `git tag v0.1.0 && git push origin main v0.1.0`.
-5. Revisa el borrador en Releases (notas, `latest.json`, checksums y firmas) y publícalo.
-6. Al publicar, los releases estables quedan en `/releases/latest/download/latest.json`; los prereleases (`v1.2.3-beta.1`) actualizan automáticamente el canal beta mediante `.github/workflows/beta-channel.yml`.
-
-Las notas se generan con `node scripts/release.mjs notes`: toman la sección del `CHANGELOG.md` para la versión y, si no existe, usan los commits desde la etiqueta anterior.
-
-### Secretos y variables de firma
-Configúralos en Settings → Secrets and variables → Actions.
-
-| Secreto | Uso |
-| --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY` | **Obligatorio.** Clave privada de firma de actualizaciones (contenido o ruta). |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Contraseña de la clave anterior, si existe. |
-| `APPLE_CERTIFICATE` | `.p12` de Developer ID Application en base64. |
-| `APPLE_CERTIFICATE_PASSWORD` | Contraseña del `.p12`. |
-| `APPLE_ID` | Cuenta de Apple para notarizar. |
-| `APPLE_PASSWORD` | Contraseña de aplicación de Apple. |
-| `APPLE_TEAM_ID` | Team ID de Apple. |
-| `APPLE_SIGNING_IDENTITY` | Opcional; si falta se detecta del certificado importado. |
-| `KEYCHAIN_PASSWORD` | Opcional; si falta se genera uno temporal. |
-| `WINDOWS_CERTIFICATE` | `.pfx` de firma de código en base64. |
-| `WINDOWS_CERTIFICATE_PASSWORD` | Contraseña del `.pfx`. |
-
-- Si faltan secretos de macOS (`APPLE_*`) o Windows (`WINDOWS_*`), el job falla con un mensaje que indica exactamente qué falta.
-- La clave de actualizador (`TAURI_SIGNING_PRIVATE_KEY`) es siempre obligatoria; las actualizaciones firmadas no se pueden desactivar.
-- Para publicar deliberadamente sin firma de macOS/Windows, define la variable de repositorio `ALLOW_UNSIGNED_RELEASE=true`; el pipeline avisa y genera builds ad-hoc/sin firmar, manteniendo igualmente la firma de actualizaciones.
+Los cambios se documentan en [CHANGELOG.md](CHANGELOG.md). La publicación se dispara con una etiqueta `v*`, valida la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json`, compila, firma, verifica artefactos y crea un **borrador** que una persona debe revisar y publicar. El flujo completo, los secretos de firma y los canales están en [CONTRIBUTING.md](CONTRIBUTING.md#publicar-una-versión).
 
 ## Licencia
 [MIT](LICENSE)

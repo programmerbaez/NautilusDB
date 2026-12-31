@@ -6,6 +6,9 @@
   import { workbench } from '$lib/stores/workbench.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
+  import SettingsDialog from '$lib/components/layout/SettingsDialog.svelte';
+  import HelpDialog from '$lib/components/layout/HelpDialog.svelte';
+  import { t } from '$lib/i18n';
   import { getAppInfo } from '$lib/services/tauri-bridge';
   import { theme, type ThemePreference } from '$lib/stores/theme.svelte';
   import { updates } from '$lib/stores/updates.svelte';
@@ -13,14 +16,16 @@
   import { onMount } from 'svelte';
   import logo from './lib/logo.png';
 
-  const themes: { value: ThemePreference; label: string }[] = [
-    { value: 'system', label: 'Sistema' },
-    { value: 'light', label: 'Claro' },
-    { value: 'dark', label: 'Oscuro' }
-  ];
+  const themes = $derived<{ value: ThemePreference; label: string }[]>([
+    { value: 'system', label: t('theme.system') },
+    { value: 'light', label: t('theme.light') },
+    { value: 'dark', label: t('theme.dark') }
+  ]);
   const info = getAppInfo();
   const isMac = navigator.userAgent.includes('Mac');
   let showAbout = $state(false);
+  let showSettings = $state(false);
+  let showHelp = $state(false);
 
   onMount(() => {
     if (!isTauri()) return;
@@ -29,10 +34,17 @@
   });
 
   function shortcuts(e: KeyboardEvent) {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'F1') {
+      e.preventDefault();
+      showHelp = true;
+      return;
+    }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const key = e.key.toLowerCase();
     const tab = session.current;
-    if (key === 't' && tab) session.add(tab.profile);
+    if (key === ',') showSettings = true;
+    else if (key === 't' && tab) session.add(tab.profile);
     else if (key === 'w' && e.shiftKey && tab) session.close(tab);
     else if (key === 'k') document.getElementById('object-filter')?.focus();
     else if (/^[1-9]$/.test(key) && session.tabs[+key - 1]) session.current = session.tabs[+key - 1];
@@ -49,12 +61,14 @@
     <strong class="pointer-events-none">NautilusDB</strong>
     <div class="flex items-center gap-2">
     {#if updates.update}
-      <button class="btn border-accent py-0.5 text-accent" title="Hay una actualización disponible"
-        onclick={() => (showAbout = true)}>Actualización v{updates.update.version}</button>
+      <button class="btn border-accent py-0.5 text-accent" title={t('app.updateAvailableTitle')}
+        onclick={() => (showAbout = true)}>{t('app.updateButton', { version: updates.update.version })}</button>
     {/if}
-    <button class="btn py-0.5" title="Cambiar tamaño de letra del editor" onclick={() => workbench.cycleFont()}>Aa {workbench.fontSize}</button>
-    <Select label="Tema" value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
-    <button class="btn py-0.5" onclick={() => (showAbout = true)}>Acerca de</button>
+    <button class="btn py-0.5" title={t('app.fontSizeTitle')} onclick={() => workbench.cycleFont()}>{t('app.fontSizeButton', { size: workbench.fontSize })}</button>
+    <Select label={t('app.themeLabel')} value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
+    <button class="btn py-0.5" onclick={() => (showHelp = true)}>{t('app.help')}</button>
+    <button class="btn py-0.5" onclick={() => (showSettings = true)}>{t('app.settings')}</button>
+    <button class="btn py-0.5" onclick={() => (showAbout = true)}>{t('app.about')}</button>
     </div>
   </header>
 
@@ -67,22 +81,30 @@
       </div>
     {:else}
       <main class="grid place-content-center justify-items-center gap-3 p-6 text-center">
-      <img src={logo} alt="Logo de NautilusDB" class="size-32" />
+      <img src={logo} alt={t('app.logoAlt')} class="size-32" />
       <h1 class="text-lg font-semibold">NautilusDB</h1>
-      <p class="text-muted">Crea una conexión o abre una existente.</p>
+      <p class="text-muted">{t('app.emptyHint')}</p>
     </main>
     {/if}
   </div>
 
   <footer class="flex items-center border-t border-line bg-panel px-3 text-muted">
     {#await info then data}
-      {data ? `v${data.version} en ${data.os}` : 'Vista previa en navegador'}
+      {data ? t('app.footerVersion', { version: data.version, os: data.os }) : t('app.browserPreview')}
     {:catch}
-      <span class="text-accent">No se pudo contactar con el backend. Reinicia la app.</span>
+      <span class="text-accent">{t('app.backendError')}</span>
     {/await}
   </footer>
 </div>
 
 {#if showAbout}
   <AboutDialog onclose={() => (showAbout = false)} />
+{/if}
+
+{#if showSettings}
+  <SettingsDialog onclose={() => (showSettings = false)} />
+{/if}
+
+{#if showHelp}
+  <HelpDialog onclose={() => (showHelp = false)} />
 {/if}

@@ -1,4 +1,4 @@
-import { defaultQuery, errorMessage, executeQuery } from '$lib/services/tauri-bridge';
+import { defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
 import { workbench } from './workbench.svelte';
 import type { ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
 
@@ -6,7 +6,7 @@ export class Tab {
   text = $state('');
   result = $state.raw<QueryResult | null>(null);
   page = $state(0);
-  error = $state('');
+  error = $state<unknown>(null);
   busy = $state(false);
   private executed = '';
   title = $state('');
@@ -18,14 +18,14 @@ export class Tab {
   async run(query: string, page = 0) {
     if (this.busy || !query.trim()) return;
     this.busy = true;
-    this.error = '';
+    this.error = null;
     if (page === 0) workbench.record(this.profile.id, query);
     try {
       this.result = await executeQuery(this.profile.id, query, page);
       this.executed = query;
       this.page = page;
     } catch (e) {
-      this.error = errorMessage(e);
+      this.error = e;
       if (page === 0) this.result = null;
     } finally {
       this.busy = false;
@@ -75,7 +75,7 @@ class Session {
       tab.text = await defaultQuery(profile.id, object.schema, object.name);
       await tab.run(tab.text);
     } catch (e) {
-      tab.error = errorMessage(e);
+      tab.error = e;
     }
   }
 }

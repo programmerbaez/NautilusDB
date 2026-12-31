@@ -122,12 +122,11 @@ impl AppError {
     pub fn action(&self) -> Option<&'static str> {
         self.code().action()
     }
-}
 
-impl std::fmt::Display for AppError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let detail = match self {
-            Self::Invalid(message) => return f.write_str(message),
+    /// Detalle técnico sin el prefijo ni la acción, apto para localizar en la UI.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Invalid(message) => message.clone(),
             Self::Database(error) => error.to_string(),
             Self::Keyring(error) => error.to_string(),
             Self::Driver(message)
@@ -135,12 +134,17 @@ impl std::fmt::Display for AppError {
             | Self::Storage(message)
             | Self::Timeout(message)
             | Self::Update(message) => message.clone(),
-        };
-        let code = self.code();
-        if code == ErrorCode::Invalid {
+        }
+    }
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let detail = self.detail();
+        if let Self::Invalid(_) = self {
             return f.write_str(&detail);
         }
-        write!(f, "{}: {detail}", code.prefix())
+        write!(f, "{}: {detail}", self.code().prefix())
     }
 }
 
@@ -148,10 +152,11 @@ impl std::error::Error for AppError {}
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("AppError", 3)?;
+        let mut state = serializer.serialize_struct("AppError", 4)?;
         state.serialize_field("code", self.code().as_str())?;
         state.serialize_field("message", &self.to_string())?;
         state.serialize_field("action", &self.action())?;
+        state.serialize_field("detail", &self.detail())?;
         state.end()
     }
 }
@@ -286,6 +291,7 @@ mod tests {
             .unwrap();
         assert_eq!(value["code"], "timeout");
         assert!(value["message"].as_str().unwrap().contains("60 segundos"));
+        assert!(value["detail"].as_str().unwrap().contains("60 segundos"));
         assert!(value["action"].as_str().unwrap().contains("conectividad"));
     }
 

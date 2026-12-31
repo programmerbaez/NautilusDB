@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/i18n';
   let { columns, rows }: { columns: string[]; rows: (string | null)[][] } = $props();
 
   const ROW = 26;
@@ -26,7 +27,7 @@
         <tr style="height: {ROW}px" class="hover:bg-panel">
           {#each row as cell, i (i)}
             <td class="truncate border-r border-b border-line px-2" title={cell?.slice(0, 1000)}>
-              {#if cell === null}<em class="text-muted">NULL</em>{:else}{cell.slice(0, 300)}{/if}
+              {#if cell === null}<em class="text-muted">{t('grid.null')}</em>{:else}{cell.slice(0, 300)}{/if}
             </td>
           {/each}
         </tr>

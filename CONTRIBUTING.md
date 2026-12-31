@@ -1,0 +1,204 @@
+# Contribuir a NautilusDB
+
+Gracias por querer mejorar NautilusDB. Esta guía explica cómo preparar el entorno, las convenciones del proyecto, las comprobaciones antes de abrir un cambio y el proceso de publicación.
+
+## Antes de empezar
+
+- Describe el problema o la propuesta en un issue antes de cambios grandes.
+- Trabaja en una rama desde `main` y mantén los cambios enfocados.
+- Los mensajes de commit siguen [Conventional Commits](https://www.conventionalcommits.org/es/v1.0.0/) en español, por ejemplo `feat: traducir mensajes de error`, `fix: corregir tiempo de espera SSH` o `docs: ampliar modelo de seguridad`.
+- Todo lo aportado se publica bajo la licencia MIT del proyecto.
+
+## Entorno de desarrollo
+
+Requisitos:
+
+- **Node.js 22** y npm (versión usada en CI).
+- **Rust stable** con Cargo, Clippy y rustfmt instalados con `rustup` (CI usa `dtolnay/rust-toolchain@stable` con `clippy`).
+- **Requisitos de Tauri v2** según el sistema operativo:
+  - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+  - **Windows:** Visual Studio Build Tools con el componente MSVC y WebView2.
+  - **Linux (Debian/Ubuntu):**
+
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+          librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf rpm xvfb
+
+    `libdbus-1-dev` es necesario para el llavero del sistema. `xvfb` se usa en CI para ejecutar el smoke test sin pantalla; `patchelf` y `rpm` se usan en el empaquetado de releases.
+- Para probar el llavero y las conexiones necesitas una base de datos real y un llavero desbloqueado (Llavero de acceso, Credential Manager, GNOME Keyring o KWallet).
+
+Puesta en marcha:
+
+    npm ci
+    npm run tauri dev
+
+`npm run dev` inicia solo la vista previa web en `http://localhost:1420`; sin el backend de Tauri no hay conexiones, llavero, actualizaciones ni exportación de diagnóstico.
+
+## Estructura del proyecto
+
+- `src/App.svelte`: estructura principal, cabecera, atajos globales y montaje de diálogos.
+- `src/lib/components/layout/`: `Sidebar`, `ConnectionDialog`, `Workspace`, `TabBar`, `AboutDialog`, `SettingsDialog` y `HelpDialog`.
+- `src/lib/components/editor/`: `QueryEditor` (CodeMirror con resaltado por motor).
+- `src/lib/components/viewers/`: `DataGrid` y `JsonTree`.
+- `src/lib/i18n/catalog.ts`: catálogo de textos de interfaz, ayuda estructurada, títulos/acciones de error por código y traducción de mensajes del backend.
+- `src/lib/i18n/errors.ts`: interpretación de errores de Tauri y localización por código estable.
+- `src/lib/stores/`: estado con runes de Svelte 5 (`locale`, `theme`, `session`, `workbench`, `updates`).
+- `src/lib/services/tauri-bridge.ts`: envoltorios tipados de los comandos Tauri.
+- `src-tauri/src/commands/`: comandos de conexiones, consultas, información de la app, diagnóstico y actualizaciones.
+- `src-tauri/src/drivers/`: implementaciones PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis.
+- `src-tauri/src/error.rs`: `AppError`, códigos estables y acciones sugeridas.
+- `src-tauri/src/logging.rs` y `diagnostics.rs`: registro JSON rotado con redacción y exportación de diagnóstico.
+- `src-tauri/src/updater.rs`: canales estable/beta y comprobación/instalación firmada.
+- `src-tauri/src/ssh.rs`, `security/`, `profiles.rs`, `query.rs`, `state.rs`: túnel SSH, TLS, perfiles, paginación y estado compartido.
+- `scripts/`: utilidades de versión, notas de release y verificación de artefactos.
+- `.github/workflows/`: `ci.yml`, `release.yml` y `beta-channel.yml`.
+
+## Convenciones de código
+
+### Frontend (Svelte 5 + TypeScript)
+
+- TypeScript es estricto (`strict`, `noEmit`, `isolatedModules`, `verbatimModuleSyntax`). Usa `import type` para tipos y evita `any`.
+- Usa runes de Svelte 5 (`$state`, `$derived`, `$props`) y `$state.raw` para resultados y objetos grandes.
+- No guardes texto ya traducido en el estado ni en los stores: guarda el error original (`unknown`) o una clave de estado y traduce al renderizar. Así un cambio de idioma en **Ajustes** actualiza también los mensajes visibles sin recargar.
+- Para errores en componentes usa `errorMessage(error)` de `$lib/i18n`; para estados derivados usa `t('clave', { parametro })`.
+
+### Internacionalización (obligatorio para todo texto visible)
+
+Todo texto visible para el usuario debe salir del catálogo; no debe quedar texto fijo en componentes Svelte, títulos, `aria-label`, `title`, `placeholder`, `alt`, ni en stores.
+
+1. Añade la clave en `esMessages` y `enMessages` dentro de `src/lib/i18n/catalog.ts` (el tipo `Record<MessageKey, string>` obliga a que ambas estén).
+2. En los componentes usa `t('clave')` o `t('clave', { nombre: valor })`; los parámetros se escriben `{nombre}` en el catálogo.
+3. La ayuda integrada vive en `esHelp` y `enHelp` con la misma estructura (`shortcuts`, `engines`, `topics`). Al añadir un atajo en `App.svelte`, actualiza también la lista de atajos de ambos idiomas.
+4. Los títulos y acciones por código de error viven en `esErrors` y `enErrors`; añade el código a `ErrorCodeKey` si es nuevo.
+5. Los mensajes que llegan del backend en español se traducen en `enBackend` (`exact` o `patterns`). Si añades un mensaje de backend nuevo, agrega su traducción exacta o un patrón con grupos de captura.
+6. La detección del idioma del sistema está en `src/lib/stores/locale.svelte.ts`: si algún idioma preferido empieza por `es`, se usa español; en cualquier otro caso, inglés. La preferencia se guarda en `localStorage` bajo `nautilus.locale`.
+
+### Backend (Rust)
+
+- Los comandos y drivers devuelven `Result<T>` de `src-tauri/src/error.rs`; no conviertas errores en cadenas ad hoc en la UI.
+- Clasifica los errores en `ErrorCode` (`auth`, `network`, `ssl`, `ssh`, `timeout`, `driver`, `invalid`, `keyring`, `storage`, `update`) y añade la acción sugerida en `ErrorCode::action`.
+- `AppError::detail()` devuelve el detalle técnico sin prefijo ni acción; el catálogo del frontend traduce ese detalle cuando existe equivalencia. Si añades un mensaje de validación en español, su traducción al inglés debe ir en `enBackend`.
+- Registra eventos con `logging::emit` o mediante los ayudantes de conexión/consulta, sin incluir contraseñas, tokens, cadenas de conexión ni contenido de consultas. Los registros de errores recientes se guardan con `diagnostics::record_error`.
+- Respeta los límites existentes (tiempos de espera, paginación de 500, pools, solo `known_hosts` para SSH, importación `.sql` de hasta 50 MB) o actualiza la documentación si cambian.
+- Añade pruebas unitarias para la lógica nueva (clasificación de errores, redacción, canales, consultas) y ejecuta Clippy sin advertencias.
+
+## Pruebas y comprobaciones
+
+Ejecuta antes de enviar un cambio:
+
+| Comprobación | Comando |
+| --- | --- |
+| Tipos y Svelte | `npm run check` |
+| Compilación del frontend | `npm run build` |
+| Clippy (como CI) | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
+| Pruebas Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
+| Compilar binario | `cargo build --manifest-path src-tauri/Cargo.toml` |
+| Versión del binario | `./src-tauri/target/debug/nautilusdb --version` → `NautilusDB <versión>` |
+| Smoke test | `NAUTILUSDB_SMOKE_TEST=1 ./src-tauri/target/debug/nautilusdb` (sale con código 0) |
+
+En Windows el binario es `src-tauri/target/debug/nautilusdb.exe`. En Linux, el smoke test sin pantalla se ejecuta como en CI:
+
+    NAUTILUSDB_SMOKE_TEST=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+      xvfb-run -a ./src-tauri/target/debug/nautilusdb
+
+`npm run check` puede mostrar advertencias de Svelte por las acciones `use:` de los diálogos; debe terminar sin errores. No hay framework de pruebas de componentes en el frontend, así que los cambios de interfaz se validan manualmente.
+
+CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu, macOS y Windows: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
+
+### Comprobación manual recomendada
+
+- **Idioma:** cambia entre Sistema, Español e Inglés en **Ajustes** (`Ctrl/Cmd+,`) y recorre cabecera, panel lateral, diálogo de conexión, editor, resultados, pestañas, ayuda, acerca de y estados de error; no debe quedar texto sin traducir. Con el sistema en español/inglés, «Sistema» debe seguir el idioma del navegador o WebView.
+- **Errores:** prueba credenciales incorrectas (auth), host/puerto cerrado (red), TLS inválido (ssl), `known_hosts` ausente (ssh), consulta lenta (timeout) y un error de sintaxis (driver); cada uno debe mostrar código y acción localizados.
+- **Ayuda:** `F1` abre la ayuda con atajos, sintaxis por motor y solución de problemas de llavero, SSH y TLS.
+- **Diagnóstico:** exporta desde **Acerca de** y comprueba que el JSON incluye versión, sistema, motores, conexiones recientes y errores, sin contraseñas ni secretos.
+- **Llavero y conexiones:** guarda una conexión, reconéctala, borra la contraseña guardada y verifica que el perfil no contiene secretos en `connections.json`.
+
+## Publicar una versión
+
+El proceso de release lo automatiza `.github/workflows/release.yml` al empujar una etiqueta `v*`. El resultado es siempre un **borrador** que una persona revisa y publica.
+
+### 1. Configurar la firma de actualizaciones
+
+La app verifica cada actualización con la clave pública de `plugins.updater.pubkey` en `src-tauri/tauri.conf.json`. El repositorio trae el marcador `REEMPLAZAR_CON_CLAVE_PUBLICA_DE_TAURI_SIGNER`; mientras siga ahí, `npm run check:release` y el pipeline de release fallan de forma clara.
+
+Genera el par de claves una sola vez:
+
+    npm run tauri signer generate -- -w ~/.tauri/nautilusdb.key
+
+- Copia el contenido de `~/.tauri/nautilusdb.key.pub` en `plugins.updater.pubkey`.
+- Guarda el contenido de `~/.tauri/nautilusdb.key` como secreto `TAURI_SIGNING_PRIVATE_KEY` en GitHub (Settings → Secrets and variables → Actions → Secrets).
+- Si protegiste la clave con contraseña, guárdala como `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+- No subas la clave privada al repositorio ni la compartas. Perderla impide verificar actualizaciones de instalaciones existentes.
+
+### 2. Preparar versión, changelog y etiqueta
+
+1. Actualiza la misma versión SemVer en los tres archivos:
+   - `package.json` (`version`)
+   - `src-tauri/Cargo.toml` (`[package] version`)
+   - `src-tauri/tauri.conf.json` (`version`)
+2. Mueve las notas de `## [Unreleased]` a una sección `## [X.Y.Z] - AAAA-MM-DD` en `CHANGELOG.md`; `scripts/release.mjs notes` extrae esa sección como notas del release. Si no existe, recurre a los commits desde la etiqueta anterior.
+3. Verifica versiones, etiqueta (si `GITHUB_REF_TYPE=tag`), clave pública, endpoints y `createUpdaterArtifacts`:
+
+       npm run check:release
+
+4. Previsualiza las notas y el checklist:
+
+       npm run release:notes
+
+5. Haz commit, crea la etiqueta y empújala:
+
+       git tag vX.Y.Z
+       git push origin main
+       git push origin vX.Y.Z
+
+Usa una etiqueta con guion (por ejemplo `v0.2.0-beta.1`) para un prerelease del canal beta; la versión de los tres archivos debe ser exactamente la misma que la de la etiqueta sin la `v`.
+
+### 3. Qué hace el workflow de release
+
+- Matriz: macOS universal (`macos-latest`, objetivos `aarch64-apple-darwin` y `x86_64-apple-darwin`), Linux x64 (`ubuntu-22.04`) y Windows x64 (`windows-latest`).
+- Comprueba versión/etiqueta/configuración con `node scripts/release.mjs check`, instala dependencias y ejecuta `npm run check`.
+- **Falla claramente** si falta `TAURI_SIGNING_PRIVATE_KEY`; para macOS y Windows falla si faltan secretos de firma, salvo que la variable `ALLOW_UNSIGNED_RELEASE` valga `true`.
+- Prepara la firma macOS (certificado `.p12` temporal, identidad, variables para notarización) y Windows (PFX en el almacén, configuración `tauri.signing.windows.json`).
+- Genera las notas con `node scripts/release.mjs notes` y compila/crea el borrador con `tauri-action`: `releaseDraft: true`, `prerelease` automático si la etiqueta contiene `-`, artefactos de actualización firmados (`latest.json` y `.sig`).
+- Verifica los artefactos (`scripts/ci/verify-artifacts.mjs`):
+  - **Linux:** AppImage + `.AppImage.sig`, `.deb`, `.rpm`; genera `SHA256SUMS-linux.txt`.
+  - **macOS:** `.app.tar.gz` + `.sig`, `.dmg`; si hay configuración de firma, valida con `codesign --verify --deep --strict` y exige identidad `Developer ID Application`; genera `SHA256SUMS-macos.txt`.
+  - **Windows:** instalador NSIS `-setup.exe` + `.sig`, `.msi` + `.sig`; si hay configuración de firma, exige firma Authenticode `Valid`; genera `SHA256SUMS-windows.txt`.
+  - Sube el archivo de checksums al borrador.
+- El job `audit` comprueba que el borrador contiene `latest.json`, `.AppImage`, `.AppImage.sig`, `.deb`, `.rpm`, `.dmg`, `.app.tar.gz`, `.app.tar.gz.sig`, `-setup.exe`, `-setup.exe.sig`, `.msi`, `.msi.sig` y los tres `SHA256SUMS-*.txt`.
+
+### 4. Revisar y publicar
+
+El borrador no se publica solo. Antes de publicarlo, revisa el checklist incluido en las notas:
+
+- [ ] Las notas y la etiqueta coinciden con la versión.
+- [ ] Cada artefacto tiene su `.sig` y las firmas de macOS/Windows son válidas.
+- [ ] `latest.json` y `SHA256SUMS-*.txt` están adjuntos al borrador.
+- [ ] Instala el artefacto en al menos un equipo por plataforma y prueba una conexión.
+- [ ] Publica el release manualmente desde GitHub cuando todo esté correcto.
+
+Al publicar:
+
+- Un release **estable** (sin guion en la etiqueta) queda disponible en `https://github.com/programmerbaez/NautilusDB/releases/latest/download/latest.json`, el endpoint estable configurado en `plugins.updater.endpoints`.
+- Un **prerelease** activa `.github/workflows/beta-channel.yml`, que descarga su `latest.json` y lo sube con `--clobber` al release rodante `beta` (`https://github.com/programmerbaez/NautilusDB/releases/download/beta/latest.json`), usado por el canal beta de la app.
+
+### Secretos y variables de GitHub
+
+Configúralos en Settings → Secrets and variables → Actions.
+
+| Nombre | Tipo | Cuándo | Uso |
+| --- | --- | --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | Secreto | Obligatorio siempre | Contenido de la clave privada del actualizador; firma `latest.json` y los paquetes de actualización. |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secreto | Si la clave tiene contraseña | Desbloquea la clave de firma de actualizaciones. |
+| `APPLE_CERTIFICATE` | Secreto | macOS firmado | Certificado `.p12` en base64 (Developer ID Application o Apple Distribution). |
+| `APPLE_CERTIFICATE_PASSWORD` | Secreto | macOS firmado | Contraseña del `.p12`. |
+| `APPLE_ID` | Secreto | macOS firmado | Apple ID para notarización. |
+| `APPLE_PASSWORD` | Secreto | macOS firmado | Contraseña específica de app del Apple ID. |
+| `APPLE_TEAM_ID` | Secreto | macOS firmado | ID del equipo de desarrollador. |
+| `APPLE_SIGNING_IDENTITY` | Secreto | Opcional | Identidad de firma concreta; si se omite se elige `Developer ID Application`, `Apple Distribution` o la primera disponible. |
+| `KEYCHAIN_PASSWORD` | Secreto | Opcional | Contraseña del llavero temporal de compilación; si se omite se genera una aleatoria. |
+| `WINDOWS_CERTIFICATE` | Secreto | Windows firmado | Certificado PFX en base64. |
+| `WINDOWS_CERTIFICATE_PASSWORD` | Secreto | Windows firmado | Contraseña del PFX. |
+| `ALLOW_UNSIGNED_RELEASE` | Variable | Opcional | Con el valor `true` omite la firma de código de macOS/Windows con advertencia; la firma de actualizaciones sigue siendo obligatoria. |
+| `GITHUB_TOKEN` | Automático | Siempre | Lo aporta GitHub Actions para crear el borrador y subir archivos. |
+
+Si `ALLOW_UNSIGNED_RELEASE` no es `true`, el pipeline falla con un mensaje de error indicando exactamente qué secretos faltan. Los builds sin firma de sistema operativo siguen firmando igualmente las actualizaciones con `TAURI_SIGNING_PRIVATE_KEY`.

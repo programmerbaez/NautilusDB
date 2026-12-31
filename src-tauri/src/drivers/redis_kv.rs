@@ -148,7 +148,7 @@ impl DatabaseDriver for RedisDriver {
             .map(|k| object(k, "key"))
             .collect();
         if partial {
-            objects.push(object("… hay más claves".into(), "notice"));
+            objects.push(object("more-keys".into(), "notice"));
         }
         Ok(objects)
     }

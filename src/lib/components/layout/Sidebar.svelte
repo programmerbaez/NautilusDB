@@ -7,6 +7,8 @@
   import Trash from '@lucide/svelte/icons/trash-2';
   import Unplug from '@lucide/svelte/icons/unplug';
   import ConnectionDialog from './ConnectionDialog.svelte';
+  import { errorMessage, t } from '$lib/i18n';
+  import type { MessageKey } from '$lib/i18n/catalog';
   import { session } from '$lib/stores/session.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, DbObject } from '$lib/types/database';
@@ -16,7 +18,9 @@
   let editing = $state<ConnectionProfile | null>(null);
   let confirming = $state('');
   let busy = $state('');
-  let error = $state('');
+  let error = $state<unknown>(null);
+  let errorKey = $state<MessageKey | null>(null);
+  let notice = $state<number | null>(null);
 
   const blank = (): ConnectionProfile => ({
     id: '', name: '', engine: 'postgresql', host: 'localhost', port: 5432,
@@ -25,11 +29,12 @@
 
   async function run(id: string, action: () => Promise<void>) {
     busy = id;
-    error = '';
+    error = null;
+    errorKey = null;
     try {
       await action();
     } catch (e) {
-      error = bridge.errorMessage(e);
+      error = e;
     } finally {
       busy = '';
     }
@@ -55,14 +60,15 @@
   });
 
   let pending = $state<{ path: string; id: string; name: string } | null>(null);
-  let notice = $state('');
 
   /** SQLite se añade como conexión; un .sql se ejecuta en la conexión activa. */
   async function importFile() {
-    error = notice = '';
+    error = null;
+    errorKey = null;
+    notice = null;
     pending = null;
     const path = await pickFile({
-      filters: [{ name: 'SQL o SQLite', extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
+      filters: [{ name: t('sidebar.importFilterName'), extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
     });
     if (!path) return;
     if (!path.toLowerCase().endsWith('.sql')) {
@@ -79,7 +85,7 @@
     }
     const target = session.current?.profile;
     if (!target || !objects[target.id] || ['mongodb', 'redis'].includes(target.engine)) {
-      error = 'Abre primero una conexión SQL para importar el archivo.';
+      errorKey = 'sidebar.openSqlFirst';
       return;
     }
     pending = { path, id: target.id, name: target.name };
@@ -91,7 +97,7 @@
     run(id, async () => {
       try {
         const affected = await bridge.importSql(id, path);
-        notice = `Importación terminada. Filas afectadas: ${affected}.`;
+        notice = affected;
       } finally {
         objects[id] = await bridge.connect(id);
       }
@@ -107,37 +113,39 @@
 
 <aside class="min-h-0 overflow-auto border-r border-line bg-panel p-3">
   <div class="mb-2 flex items-center justify-between">
-    <h2 class="flex items-center gap-2 font-semibold"><Database size={14} /> Conexiones</h2>
-    <button class="ml-auto mr-2" aria-label="Importar archivo" title="Importar .sql o SQLite" disabled={busy !== ''} onclick={importFile}><Upload size={15} /></button>
-    <button aria-label="Nueva conexión" title="Nueva conexión" onclick={() => (editing = blank())}><Plus size={16} /></button>
+    <h2 class="flex items-center gap-2 font-semibold"><Database size={14} /> {t('sidebar.connections')}</h2>
+    <button class="ml-auto mr-2" aria-label={t('sidebar.importAria')} title={t('sidebar.importTitle')} disabled={busy !== ''} onclick={importFile}><Upload size={15} /></button>
+    <button aria-label={t('sidebar.newConnection')} title={t('sidebar.newConnection')} onclick={() => (editing = blank())}><Plus size={16} /></button>
   </div>
-  {#if error}<p role="alert" class="mb-2 break-words text-accent select-text">{error}</p>{/if}
-  <input id="object-filter" class="field mb-2" type="search" placeholder="Filtrar tablas y claves" aria-label="Filtrar objetos"
+  {#if errorKey || error}
+    <p role="alert" class="mb-2 break-words text-accent select-text">{errorKey ? t(errorKey) : errorMessage(error)}</p>
+  {/if}
+  <input id="object-filter" class="field mb-2" type="search" placeholder={t('sidebar.filterPlaceholder')} aria-label={t('sidebar.filterAria')}
     autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={filter} />
   {#if pending}
     <div class="mb-2 rounded-lg border border-line p-2 break-words">
-      <p>¿Ejecutar {pending.path.split(/[\\/]/).pop()} en {pending.name}? Puede modificar o borrar datos.</p>
+      <p>{t('sidebar.importConfirm', { file: pending.path.split(/[\\/]/).pop()!, name: pending.name })}</p>
       <div class="mt-2 flex gap-2">
-        <button class="btn" onclick={() => (pending = null)}>Cancelar</button>
-        <button class="btn bg-accent text-bg" onclick={confirmImport}>Ejecutar</button>
+        <button class="btn" onclick={() => (pending = null)}>{t('sidebar.cancel')}</button>
+        <button class="btn bg-accent text-bg" onclick={confirmImport}>{t('sidebar.run')}</button>
       </div>
     </div>
   {/if}
-  {#if notice}<p role="status" class="mb-2 text-muted">{notice}</p>{/if}
+  {#if notice !== null}<p role="status" class="mb-2 text-muted">{t('sidebar.importDone', { count: notice })}</p>{/if}
   {#each profiles as p (p.id)}
     <div class="flex items-center gap-1.5 py-1">
-      <button class="min-w-0 flex-1 truncate text-left" disabled={busy !== ''} title="Conectar" onclick={() => open(p)}>
+      <button class="min-w-0 flex-1 truncate text-left" disabled={busy !== ''} title={t('sidebar.connect')} onclick={() => open(p)}>
         {p.name}{busy === p.id ? '…' : ''}
       </button>
       {#if objects[p.id]}
-        <button title="Actualizar" aria-label="Actualizar" onclick={() => refresh(p.id)}>↻</button>
-        <button aria-label="Desconectar" title="Desconectar" onclick={() => shut(p.id)}><Unplug size={13} /></button>
+        <button title={t('sidebar.refresh')} aria-label={t('sidebar.refresh')} onclick={() => refresh(p.id)}>↻</button>
+        <button aria-label={t('sidebar.disconnect')} title={t('sidebar.disconnect')} onclick={() => shut(p.id)}><Unplug size={13} /></button>
       {/if}
-      <button aria-label="Editar" title="Editar" onclick={() => { delete objects[p.id]; session.forget(p.id); editing = p; }}><Pencil size={13} /></button>
+      <button aria-label={t('sidebar.edit')} title={t('sidebar.edit')} onclick={() => { delete objects[p.id]; session.forget(p.id); editing = p; }}><Pencil size={13} /></button>
       {#if confirming === p.id}
-        <button class="text-accent" onclick={() => remove(p.id)} onblur={() => (confirming = '')}>¿Eliminar?</button>
+        <button class="text-accent" onclick={() => remove(p.id)} onblur={() => (confirming = '')}>{t('sidebar.deleteConfirm')}</button>
       {:else}
-        <button aria-label="Eliminar" title="Eliminar" onclick={() => { confirming = p.id; }}><Trash size={13} /></button>
+        <button aria-label={t('sidebar.delete')} title={t('sidebar.delete')} onclick={() => { confirming = p.id; }}><Trash size={13} /></button>
       {/if}
     </div>
     {#if objects[p.id]}
@@ -146,16 +154,16 @@
           <li>
             <button class="w-full truncate text-left hover:text-fg" disabled={o.kind === 'notice'}
               onclick={() => session.openObject(p, o)}>
-              {['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}{o.name}{o.kind === 'view' ? ' (vista)' : ''}
+              {['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}{o.kind === 'notice' ? t('sidebar.moreKeys') : o.name}{o.kind === 'view' ? t('sidebar.viewSuffix') : ''}
             </button>
           </li>
         {:else}
-          <li>{filter ? 'Nada coincide con el filtro.' : 'Sin tablas ni vistas.'}</li>
+          <li>{filter ? t('sidebar.noMatch') : t('sidebar.noObjects')}</li>
         {/each}
       </ul>
     {/if}
   {:else}
-    <p class="text-muted">Aún no hay conexiones.</p>
+    <p class="text-muted">{t('sidebar.empty')}</p>
   {/each}
 </aside>
 

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
   import Select from '$lib/components/ui/Select.svelte';
-  import { errorMessage, saveProfile, testConnection } from '$lib/services/tauri-bridge';
+  import { errorMessage, t } from '$lib/i18n';
+  import { saveProfile, testConnection } from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, Engine, SslMode } from '$lib/types/database';
 
   interface Props {
@@ -17,33 +18,38 @@
   let password = $state('');
   let forget = $state(false);
   let busy = $state(false);
-  let status = $state('');
+  let statusOk = $state(false);
+  let failure = $state<unknown>(null);
 
-  const sslOptions: { value: SslMode; label: string }[] = [
-    { value: 'disable', label: 'Sin SSL' },
-    { value: 'prefer', label: 'Preferir SSL' },
-    { value: 'require', label: 'Exigir SSL' },
-    { value: 'verify-full', label: 'Verificar certificado' }
-  ];
+  const sslOptions = $derived<{ value: SslMode; label: string }[]>([
+    { value: 'disable', label: t('ssl.disable') },
+    { value: 'prefer', label: t('ssl.prefer') },
+    { value: 'require', label: t('ssl.require') },
+    { value: 'verify-full', label: t('ssl.verifyFull') }
+  ]);
 
-  const engines: { value: Engine; label: string; port: number; user: string; database: string }[] = [
-    { value: 'postgresql', label: 'PostgreSQL', port: 5432, user: 'postgres', database: 'postgres' },
-    { value: 'mariadb', label: 'MariaDB / MySQL', port: 3306, user: 'root', database: '' },
-    { value: 'mongodb', label: 'MongoDB', port: 27017, user: '', database: '' },
-    { value: 'sqlite', label: 'SQLite', port: 0, user: '', database: '' },
-    { value: 'redis', label: 'Redis', port: 6379, user: '', database: '0' }
+  const engineDefaults: { value: Engine; port: number; user: string; database: string }[] = [
+    { value: 'postgresql', port: 5432, user: 'postgres', database: 'postgres' },
+    { value: 'mariadb', port: 3306, user: 'root', database: '' },
+    { value: 'mongodb', port: 27017, user: '', database: '' },
+    { value: 'sqlite', port: 0, user: '', database: '' },
+    { value: 'redis', port: 6379, user: '', database: '0' }
   ];
+  const engines = $derived(engineDefaults.map((engine) => ({
+    ...engine,
+    label: t(`engine.${engine.value}`)
+  })));
   const sql = $derived(form.engine === 'postgresql' || form.engine === 'mariadb');
 
   function setEngine(value: Engine) {
-    const { port, user, database } = engines.find((e) => e.value === value)!;
+    const { port, user, database } = engineDefaults.find((e) => e.value === value)!;
     Object.assign(form, { engine: value, port, user, database });
     form.sslMode = value === 'postgresql' || value === 'mariadb' ? 'prefer' : 'disable';
     if (value === 'sqlite') form.ssh = null;
   }
 
   async function pick() {
-    const path = await open({ filters: [{ name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] }] });
+    const path = await open({ filters: [{ name: t('connection.sqliteFilter'), extensions: ['sqlite', 'sqlite3', 'db'] }] });
     if (path) form.database = path;
   }
 
@@ -54,11 +60,12 @@
 
   async function run(action: () => Promise<void>) {
     busy = true;
-    status = '';
+    statusOk = false;
+    failure = null;
     try {
       await action();
     } catch (error) {
-      status = errorMessage(error);
+      failure = error;
     } finally {
       busy = false;
     }
@@ -66,7 +73,7 @@
 
   const test = () => run(async () => {
     await testConnection($state.snapshot(form), secret(), sshSecret || null);
-    status = 'Conexión correcta.';
+    statusOk = true;
   });
 
   function save(event: SubmitEvent) {
@@ -82,55 +89,57 @@
 
 <dialog use:modal {onclose} class="m-auto max-h-[95vh] w-[420px] overflow-auto rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40">
   <form onsubmit={save} class="grid gap-3" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <h2 class="text-base font-semibold">{profile.id ? 'Editar conexión' : 'Nueva conexión'}</h2>
+    <h2 class="text-base font-semibold">{profile.id ? t('connection.editTitle') : t('connection.newTitle')}</h2>
     <div class="flex items-center justify-between">
-      <span>Motor</span>
-      <Select label="Motor" value={form.engine} options={engines} onchange={setEngine} />
+      <span>{t('connection.engine')}</span>
+      <Select label={t('connection.engine')} value={form.engine} options={engines} onchange={setEngine} />
     </div>
-    <label>Nombre<input class="field" bind:value={form.name} required /></label>
+    <label>{t('connection.name')}<input class="field" bind:value={form.name} required /></label>
     {#if form.engine === 'sqlite'}
-      <label>Archivo<input class="field" bind:value={form.database} required /></label>
-      <button type="button" class="btn" onclick={pick}>Elegir archivo…</button>
+      <label>{t('connection.file')}<input class="field" bind:value={form.database} required /></label>
+      <button type="button" class="btn" onclick={pick}>{t('connection.pickFile')}</button>
     {:else}
     <div class="grid grid-cols-[1fr_96px] gap-2">
-      <label>Host<input class="field" bind:value={form.host} required /></label>
-      <label>Puerto<input class="field" type="number" min="1" max="65535" bind:value={form.port} required /></label>
+      <label>{t('connection.host')}<input class="field" bind:value={form.host} required /></label>
+      <label>{t('connection.port')}<input class="field" type="number" min="1" max="65535" bind:value={form.port} required /></label>
     </div>
-    <label>{form.engine === 'redis' ? 'Número de base' : 'Base de datos'}<input class="field" bind:value={form.database} /></label>
-    <label>Usuario<input class="field" bind:value={form.user} required={sql} /></label>
-    <label>Contraseña
+    <label>{form.engine === 'redis' ? t('connection.redisDb') : t('connection.database')}<input class="field" bind:value={form.database} /></label>
+    <label>{t('connection.user')}<input class="field" bind:value={form.user} required={sql} /></label>
+    <label>{t('connection.password')}
       <input class="field" type="password" bind:value={password} disabled={forget}
-        placeholder={profile.id ? 'Sin cambios' : ''} />
+        placeholder={profile.id ? t('connection.unchanged') : ''} />
     </label>
     {#if profile.id}
-      <label class="flex items-center gap-2"><input type="checkbox" bind:checked={forget} /> Borrar la contraseña guardada</label>
+      <label class="flex items-center gap-2"><input type="checkbox" bind:checked={forget} /> {t('connection.forgetPassword')}</label>
     {/if}
     <div class="flex items-center justify-between">
-      <span>Cifrado</span>
-      <Select label="Cifrado" value={form.sslMode} options={sslOptions.filter((o) => sql || o.value !== 'prefer')} onchange={(v) => (form.sslMode = v)} />
+      <span>{t('connection.encryption')}</span>
+      <Select label={t('connection.encryption')} value={form.sslMode} options={sslOptions.filter((o) => sql || o.value !== 'prefer')} onchange={(v) => (form.sslMode = v)} />
     </div>
     <label class="flex items-center gap-2">
       <input type="checkbox" checked={form.ssh !== null} onchange={(e) => toggleSsh(e.currentTarget.checked)} />
-      Usar túnel SSH
+      {t('connection.useSsh')}
     </label>
     {#if form.ssh}
       <div class="grid grid-cols-[1fr_96px] gap-2">
-        <label>Servidor SSH<input class="field" bind:value={form.ssh.host} required /></label>
-        <label>Puerto<input class="field" type="number" min="1" max="65535" bind:value={form.ssh.port} required /></label>
+        <label>{t('connection.sshHost')}<input class="field" bind:value={form.ssh.host} required /></label>
+        <label>{t('connection.port')}<input class="field" type="number" min="1" max="65535" bind:value={form.ssh.port} required /></label>
       </div>
-      <label>Usuario SSH<input class="field" bind:value={form.ssh.user} required /></label>
-      <label>Clave privada (vacío para usar contraseña)<input class="field" bind:value={form.ssh.keyPath} /></label>
-      <label>{form.ssh.keyPath ? 'Passphrase de la clave' : 'Contraseña SSH'}
-        <input class="field" type="password" bind:value={sshSecret} placeholder={profile.ssh ? 'Sin cambios' : ''} />
+      <label>{t('connection.sshUser')}<input class="field" bind:value={form.ssh.user} required /></label>
+      <label>{t('connection.keyPath')}<input class="field" bind:value={form.ssh.keyPath} /></label>
+      <label>{form.ssh.keyPath ? t('connection.keyPassphrase') : t('connection.sshPassword')}
+        <input class="field" type="password" bind:value={sshSecret} placeholder={profile.ssh ? t('connection.unchanged') : ''} />
       </label>
-      <p class="text-muted">El host de arriba se resuelve desde el servidor SSH.</p>
+      <p class="text-muted">{t('connection.sshHint')}</p>
     {/if}
     {/if}
-    <p role="status" class="min-h-5 break-words text-muted select-text">{busy ? 'Conectando…' : status}</p>
+    <p role="status" class="min-h-5 break-words text-muted select-text">
+      {#if busy}{t('connection.testing')}{:else if statusOk}{t('connection.testOk')}{:else if failure}{errorMessage(failure)}{/if}
+    </p>
     <div class="flex justify-end gap-2">
-      <button type="button" class="btn mr-auto" disabled={busy} onclick={test}>Probar</button>
-      <button type="button" class="btn" onclick={onclose}>Cancelar</button>
-      <button type="submit" class="btn bg-accent text-bg" disabled={busy}>Guardar</button>
+      <button type="button" class="btn mr-auto" disabled={busy} onclick={test}>{t('connection.test')}</button>
+      <button type="button" class="btn" onclick={onclose}>{t('connection.cancel')}</button>
+      <button type="submit" class="btn bg-accent text-bg" disabled={busy}>{t('connection.save')}</button>
     </div>
   </form>
 </dialog>
