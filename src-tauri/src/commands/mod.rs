@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod edit;
 pub mod queries;
 pub mod transfer;
 

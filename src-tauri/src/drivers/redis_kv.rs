@@ -9,9 +9,11 @@ use serde_json::{json, Value};
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
+    edit::DocumentEdit,
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
-    query::{base64_encode, safe_numbers, QueryResult},
+    query::{base64_encode, safe_numbers, Cell, QueryResult},
+    transfer,
 };
 
 /// Comandos que se pueden repetir sin efectos para pasar de página.
@@ -202,6 +204,31 @@ impl DatabaseDriver for RedisDriver {
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Este comando no se pagina.".into()));
         }
+        let edit = match rest.first() {
+            Some(key)
+                if matches!(
+                    name.as_str(),
+                    "GET"
+                        | "HGETALL"
+                        | "HGET"
+                        | "LRANGE"
+                        | "SMEMBERS"
+                        | "ZRANGE"
+                        | "HKEYS"
+                        | "HVALS"
+                ) =>
+            {
+                let kind: std::result::Result<String, _> = redis::cmd("TYPE")
+                    .arg(key)
+                    .query_async(&mut self.connection.clone())
+                    .await;
+                kind.ok().map(|kind| DocumentEdit::Redis {
+                    key: key.clone(),
+                    kind,
+                })
+            }
+            _ => None,
+        };
         let reply: Reply = redis::cmd(&name)
             .arg(rest)
             .query_async(&mut self.connection.clone())
@@ -221,6 +248,7 @@ impl DatabaseDriver for RedisDriver {
         Ok(QueryResult::Documents {
             documents,
             has_more,
+            edit,
         })
     }
 
@@ -239,6 +267,81 @@ impl DatabaseDriver for RedisDriver {
             "stream" => format!("XRANGE {key} - + COUNT 100"),
             _ => format!("GET {key}"),
         })
+    }
+
+    async fn redis_edit(
+        &self,
+        key: &str,
+        action: &str,
+        field: Option<&str>,
+        value: Option<&Cell>,
+    ) -> Result<u64> {
+        if key.is_empty() {
+            return Err(AppError::Invalid("Indica la clave a editar.".into()));
+        }
+        let value_bytes = || -> Result<Vec<u8>> {
+            let cell = value.ok_or_else(|| AppError::Invalid("Falta el valor.".into()))?;
+            match cell {
+                Cell::Null => Err(AppError::Invalid("Redis no admite NULL como valor.".into())),
+                Cell::Binary { base64, .. } => transfer::base64_decode(base64)
+                    .ok_or_else(|| AppError::Invalid("Binario no válido.".into())),
+                Cell::Bool { value } => Ok(if *value { b"1".to_vec() } else { b"0".to_vec() }),
+                Cell::Text { value }
+                | Cell::Number { value }
+                | Cell::Json { value }
+                | Cell::Date { value } => Ok(value.as_bytes().to_vec()),
+            }
+        };
+        let require_field = || -> Result<&str> {
+            field
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| AppError::Invalid("Indica el campo del hash.".into()))
+        };
+        match action {
+            "set" => {
+                let bytes = value_bytes()?;
+                let _: Reply = redis::cmd("SET")
+                    .arg(key)
+                    .arg(bytes)
+                    .query_async(&mut self.connection.clone())
+                    .await
+                    .map_err(failed)?;
+                Ok(1)
+            }
+            "hset" => {
+                let field = require_field()?;
+                let bytes = value_bytes()?;
+                let _: i64 = redis::cmd("HSET")
+                    .arg(key)
+                    .arg(field)
+                    .arg(bytes)
+                    .query_async(&mut self.connection.clone())
+                    .await
+                    .map_err(failed)?;
+                Ok(1)
+            }
+            "hdel" => {
+                let field = require_field()?;
+                let removed: i64 = redis::cmd("HDEL")
+                    .arg(key)
+                    .arg(field)
+                    .query_async(&mut self.connection.clone())
+                    .await
+                    .map_err(failed)?;
+                Ok(removed.max(0) as u64)
+            }
+            "del" => {
+                let removed: i64 = redis::cmd("DEL")
+                    .arg(key)
+                    .query_async(&mut self.connection.clone())
+                    .await
+                    .map_err(failed)?;
+                Ok(removed.max(0) as u64)
+            }
+            other => Err(AppError::Invalid(format!(
+                "Acción de edición no admitida: {other}."
+            ))),
+        }
     }
 
     async fn disconnect(&self) {}

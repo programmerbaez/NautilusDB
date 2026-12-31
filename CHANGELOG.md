@@ -40,6 +40,13 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Inserción de filas importadas en una única transacción (todo o nada): con errores de validación no se ejecuta ninguna sentencia y ante un fallo del motor se revierte todo; se muestran las filas afectadas al completar.
 - Comandos `describe_table`, `export_table`, `import_rows` y `read_import_file` con pruebas Rust de formatos, validación, transacciones y de ida y vuelta (SQL, `INSERT` y volcado) en SQLite.
 - Pruebas puras y Playwright de formatos de exportación, detección/mapeo/validación de importación, diálogos de exportación/importación accesibles, errores por fila y descarga de resúmenes, y de ida y vuelta sin pérdida para CSV, JSON y SQL.
+- Edición de datos en la cuadrícula: celdas editables inline con guardar/cancelar por fila, inserción de filas omitiendo identidad y valores por defecto, y eliminación con confirmación que indica la clave primaria.
+- Detección de claves primarias, columnas de identidad, vistas y tablas sin clave primaria en SQLite, PostgreSQL y MySQL/MariaDB, y metadatos `TableEdit`/`DocumentEdit` en los resultados.
+- Generación de `UPDATE`/`INSERT`/`DELETE` parametrizados (marcadores y tipos enlazados, nunca concatenación de valores) ejecutados en transacciones SQL; edición de documentos MongoDB con `updateOne`/`deleteOne` y de claves Redis con `SET`/`HSET`/`HDEL`/`DEL` según tipo (`string`/`hash`).
+- Bloqueo de edición en vistas, tablas sin clave primaria, resultados con expresiones y perfiles de solo lectura (casilla «Solo lectura» en el diálogo de conexión y validación en el backend).
+- Indicador de filas afectadas con toast, refresco de la página actual tras guardar y retroceso de página si queda vacía.
+- Pruebas puras y Playwright de edición inline (comillas, caracteres especiales, `NULL` y binarios), inserción, eliminación confirmada, errores del backend, bloqueos por vista/sin PK/expresión/perfil de solo lectura, MongoDB y Redis; pruebas Rust de detección de claves y CRUD transaccional por motor.
+- Ayuda integrada y `README.md` actualizados con la edición de datos, atajos y límites.
 
 ### Cambiado
 
@@ -58,6 +65,9 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - El editor aplica de inmediato el ajuste de líneas, la tabulación y los números de línea (ocultando los gutters de CodeMirror) sin recargar.
 - Desactivar el historial borra las entradas guardadas y deja de persistir consultas; al cargar o guardar se descartan entradas caducadas o con secretos detectados. Se evaluó migrar el historial a un archivo de configuración o cifrarlo con el llavero y se decidió mantener el almacenamiento local con opt-out, caducidad, filtrado y borrado total.
 - El selector de archivo de **Importar archivo** acepta `.csv` y `.json` además de `.sql` y SQLite; en conexiones SQL abre el diálogo de importación a una tabla y en MongoDB/Redis conserva el aviso de abrir primero una conexión SQL.
+- La barra de resultados incluye la barra de edición de filas; el área de resultados mantiene una altura mínima para que la cuadrícula siga siendo desplazable en ventanas pequeñas y con zoom del 200 %.
+- El diálogo de conexión permite configurar el perfil como solo lectura.
+- `CHANGELOG.md` actualizado con la edición de datos y sus pruebas.
 
 ### Documentación
 

@@ -16,7 +16,11 @@
   let { profile, onsaved, onclose }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  let form = $state({ ...profile, ssh: profile.ssh ? { ...profile.ssh } : null });
+  let form = $state({
+    ...profile,
+    readOnly: profile.readOnly ?? false,
+    ssh: profile.ssh ? { ...profile.ssh } : null
+  });
   let sshSecret = $state('');
   let password = $state('');
   let forget = $state(false);
@@ -117,6 +121,7 @@
     {#if profile.id}
       <label class="check-row"><input type="checkbox" bind:checked={forget} /> {t('connection.forgetPassword')}</label>
     {/if}
+    <label class="check-row"><input type="checkbox" bind:checked={form.readOnly} /> {t('connection.readOnly')}</label>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span>{t('connection.encryption')}</span>
       <Select label={t('connection.encryption')} value={form.sslMode} options={sslOptions.filter((o) => sql || o.value !== 'prefer')} onchange={(v) => (form.sslMode = v)} />

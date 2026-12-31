@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::edit::{DocumentEdit, TableEdit};
+
 pub const DEFAULT_PAGE_SIZE: usize = 500;
 pub const PAGE_SIZES: [usize; 4] = [100, 500, 1000, 5000];
 
@@ -106,10 +108,12 @@ pub enum QueryResult {
         rows: Vec<Vec<Cell>>,
         affected: u64,
         has_more: bool,
+        edit: Option<TableEdit>,
     },
     Documents {
         documents: Vec<Value>,
         has_more: bool,
+        edit: Option<DocumentEdit>,
     },
 }
 
@@ -153,6 +157,7 @@ impl Page {
             rows: self.rows,
             affected: self.affected,
             has_more,
+            edit: None,
         }
     }
 }

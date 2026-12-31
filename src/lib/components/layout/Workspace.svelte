@@ -10,7 +10,28 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { resultToJson } from '$lib/results/export';
-  import { saveExportFile } from '$lib/services/tauri-bridge';
+  import ConfirmDeleteDialog from '$lib/components/ui/ConfirmDeleteDialog.svelte';
+  import TextEditDialog from '$lib/components/ui/TextEditDialog.svelte';
+  import RedisHashDialog from '$lib/components/ui/RedisHashDialog.svelte';
+  import {
+    deleteDocument as apiDeleteDocument,
+    deleteRow as apiDeleteRow,
+    insertDocument as apiInsertDocument,
+    insertRow as apiInsertRow,
+    redisEdit as apiRedisEdit,
+    saveExportFile,
+    updateDocument as apiUpdateDocument,
+    updateRow as apiUpdateRow
+  } from '$lib/services/tauri-bridge';
+  import {
+    documentIdJson,
+    documentText,
+    parseDocumentObject,
+    redisHashPairs,
+    redisStringValue,
+    type RedisField
+  } from '$lib/edit/documents';
+  import { tableEditBlocker, type TableBlocker } from '$lib/edit/row';
   import {
     documentsToCsv,
     documentsToJson,
@@ -26,6 +47,7 @@
   import DestructiveConfirmDialog from './DestructiveConfirmDialog.svelte';
   import { destructiveKind, isSqlEngine, type DestructiveKind } from '$lib/sql/destructive';
   import type { Tab } from '$lib/stores/session.svelte';
+  import type { Cell, EditValue } from '$lib/types/database';
 
   let { tab }: { tab: Tab } = $props();
   let editor: ReturnType<typeof QueryEditor>;
@@ -35,6 +57,215 @@
   let exportingData = $state(false);
   let exportingHistory = $state(false);
   let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
+  let mongoDialog = $state<
+    | { mode: 'insert'; database: string; collection: string; initial: string }
+    | { mode: 'edit'; database: string; collection: string; documentId: string; initial: string }
+    | null
+  >(null);
+  let mongoDelete = $state<{
+    database: string;
+    collection: string;
+    documentId: string;
+  } | null>(null);
+  let redisStringDialog = $state<{ key: string; initial: string } | null>(null);
+  let redisHashDialog = $state<{ key: string; fields: RedisField[] } | null>(null);
+  let redisDelete = $state<{ key: string } | null>(null);
+
+  const tableResult = $derived(tab.result?.type === 'table' ? tab.result : null);
+  const tableBlocker = $derived.by<TableBlocker | null>(() =>
+    tableResult ? tableEditBlocker(tab.profile, tableResult) : null
+  );
+  const tableEditable = $derived(
+    !!tableResult && !!tableResult.edit && tableBlocker === null
+  );
+  const tableReadOnlyReason = $derived.by(() => {
+    if (!tableResult) return '';
+    if (tab.profile.readOnly) return t('grid.readOnlyProfile');
+    if (tableBlocker === 'view') return t('grid.readOnlyView');
+    if (tableBlocker === 'noPk') return t('grid.readOnlyNoPk');
+    if (tableBlocker === 'query') return t('grid.readOnlyQuery');
+    return '';
+  });
+  const documentResult = $derived(tab.result?.type === 'documents' ? tab.result : null);
+  const documentEdit = $derived(documentResult?.edit ?? null);
+  const mongoEdit = $derived(documentEdit?.engine === 'mongo' ? documentEdit : null);
+  const redisTarget = $derived(documentEdit?.engine === 'redis' ? documentEdit : null);
+  const canEditDocuments = $derived(!tab.profile.readOnly);
+
+  async function updateRow(keys: EditValue[], changes: EditValue[]) {
+    const target = tableResult?.edit;
+    if (!target) throw new Error(t('grid.readOnlyQuery'));
+    const outcome = await apiUpdateRow(
+      tab.profile.id,
+      target.schema,
+      target.table,
+      keys,
+      changes
+    );
+    toasts.success('grid.updated', { count: outcome.affected });
+    await tab.refresh();
+    return outcome.affected;
+  }
+
+  async function insertRow(values: EditValue[]) {
+    const target = tableResult?.edit;
+    if (!target) throw new Error(t('grid.readOnlyQuery'));
+    const outcome = await apiInsertRow(tab.profile.id, target.schema, target.table, values);
+    toasts.success('grid.inserted', { count: outcome.affected });
+    await tab.refresh();
+    return outcome.affected;
+  }
+
+  async function deleteRow(keys: EditValue[]) {
+    const target = tableResult?.edit;
+    if (!target) throw new Error(t('grid.readOnlyQuery'));
+    const outcome = await apiDeleteRow(tab.profile.id, target.schema, target.table, keys);
+    toasts.success('grid.deleted', { count: outcome.affected });
+    await tab.refresh();
+    return outcome.affected;
+  }
+
+  function openMongoInsert() {
+    const target = mongoEdit;
+    if (!target || !canEditDocuments) return;
+    mongoDialog = {
+      mode: 'insert',
+      database: target.database,
+      collection: target.collection,
+      initial: '{\n  \n}'
+    };
+  }
+
+  function openMongoEdit(index: number, document: unknown) {
+    const target = mongoEdit;
+    if (!target || !canEditDocuments) return;
+    const documentId = documentIdJson(document);
+    if (!documentId) {
+      toasts.errorText(t('grid.documentIdMissing'));
+      return;
+    }
+    mongoDialog = {
+      mode: 'edit',
+      database: target.database,
+      collection: target.collection,
+      documentId,
+      initial: documentText(document)
+    };
+  }
+
+  function openMongoDelete(document: unknown) {
+    const target = mongoEdit;
+    if (!target || !canEditDocuments) return;
+    const documentId = documentIdJson(document);
+    if (!documentId) {
+      toasts.errorText(t('grid.documentIdMissing'));
+      return;
+    }
+    mongoDelete = {
+      database: target.database,
+      collection: target.collection,
+      documentId
+    };
+  }
+
+  async function saveMongo(text: string) {
+    const dialog = mongoDialog;
+    if (!dialog) return;
+    if (dialog.mode === 'insert') {
+      const outcome = await apiInsertDocument(
+        tab.profile.id,
+        dialog.database,
+        dialog.collection,
+        text
+      );
+      toasts.success('grid.documentInserted', { count: outcome.affected });
+    } else {
+      const outcome = await apiUpdateDocument(
+        tab.profile.id,
+        dialog.database,
+        dialog.collection,
+        dialog.documentId,
+        text
+      );
+      toasts.success('grid.documentUpdated', { count: outcome.affected });
+    }
+    await tab.refresh();
+  }
+
+  async function confirmMongoDelete() {
+    const target = mongoDelete;
+    if (!target) return;
+    const outcome = await apiDeleteDocument(
+      tab.profile.id,
+      target.database,
+      target.collection,
+      target.documentId
+    );
+    toasts.success('grid.documentDeleted', { count: outcome.affected });
+    await tab.refresh();
+  }
+
+  function openRedisString() {
+    const target = redisTarget;
+    if (!target || !canEditDocuments || !documentResult || target.kind !== 'string') return;
+    redisStringDialog = {
+      key: target.key,
+      initial: redisStringValue(documentResult.documents)
+    };
+  }
+
+  function openRedisHash() {
+    const target = redisTarget;
+    if (!target || !canEditDocuments || !documentResult || target.kind !== 'hash') return;
+    redisHashDialog = {
+      key: target.key,
+      fields: redisHashPairs(documentResult.documents)
+    };
+  }
+
+  async function saveRedisString(text: string) {
+    const dialog = redisStringDialog;
+    if (!dialog) return;
+    const outcome = await apiRedisEdit(tab.profile.id, dialog.key, 'set', null, {
+      kind: 'text',
+      value: text
+    });
+    toasts.success('grid.redisSaved', { count: outcome.affected });
+    await tab.refresh();
+  }
+
+  async function redisHashAction(
+    key: string,
+    action: 'hset' | 'hdel',
+    field: string,
+    value?: Cell
+  ) {
+    const outcome = await apiRedisEdit(
+      tab.profile.id,
+      key,
+      action,
+      field,
+      action === 'hset' ? (value ?? null) : null
+    );
+    toasts.success(action === 'hset' ? 'grid.redisSaved' : 'grid.redisRemoved', {
+      count: outcome.affected
+    });
+    await tab.refresh();
+  }
+
+  async function redisHashDelete(key: string) {
+    const outcome = await apiRedisEdit(tab.profile.id, key, 'del', null, null);
+    toasts.success('grid.redisRemoved', { count: outcome.affected });
+    await tab.refresh();
+  }
+
+  async function confirmRedisDelete() {
+    const target = redisDelete;
+    if (!target) return;
+    const outcome = await apiRedisEdit(tab.profile.id, target.key, 'del', null, null);
+    toasts.success('grid.redisRemoved', { count: outcome.affected });
+    await tab.refresh();
+  }
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
   const run = () => {
     toasts.dismissKind('error');
@@ -232,7 +463,7 @@
 </script>
 
 <section bind:this={section} id="workspace-panel" aria-labelledby={tab.id}
-  class="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(60px,var(--split))_auto_auto_minmax(80px,1fr)] overflow-auto"
+  class="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(60px,var(--split))_auto_auto_minmax(200px,1fr)] overflow-auto"
   style="--split: {workbench.split}%">
   <div class="min-h-0" style="font-size: {workbench.fontSize}px"><QueryEditor bind:this={editor} {tab} {run} /></div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -300,7 +531,12 @@
       {#if tab.result.type === 'table'}
         {#if tab.result.columns.length}
           <div class="min-h-0 flex-1">
-            {#key tab.result}<DataGrid columns={tab.result.columns} rows={tab.result.rows} />{/key}
+            {#key tab.result}
+              <DataGrid columns={tab.result.columns} rows={tab.result.rows}
+                edit={tab.result.edit ?? null} editable={tableEditable}
+                readOnlyReason={tableReadOnlyReason}
+                onupdate={updateRow} oninsert={insertRow} ondelete={deleteRow} />
+            {/key}
           </div>
         {:else}
           <div class="min-h-0 flex-1 overflow-auto">
@@ -308,14 +544,70 @@
           </div>
         {/if}
       {:else}
-        <div class="min-h-0 flex-1 overflow-auto p-3">
-          {#key tab.result}
-            {#each tab.result.documents as document, i (i)}
-              <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
-            {:else}
-              <EmptyState text={t('workspace.noResults')} />
-            {/each}
-          {/key}
+        <div class="flex min-h-0 flex-1 flex-col">
+          {#if mongoEdit && canEditDocuments}
+            <div role="toolbar" aria-label={t('grid.editToolbar')}
+              class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+              <span class="min-w-0 truncate text-xs text-muted">
+                {t('grid.documentsTarget', { collection: `${mongoEdit.database}.${mongoEdit.collection}` })}
+              </span>
+              <button type="button" class="btn ml-auto" onclick={openMongoInsert}>
+                {t('grid.insertDocument')}
+              </button>
+            </div>
+          {:else if tab.profile.readOnly && (mongoEdit || redisTarget)}
+            <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
+              {t('grid.readOnlyProfile')}
+            </p>
+          {:else if redisTarget && canEditDocuments}
+            <div role="toolbar" aria-label={t('grid.editToolbar')}
+              class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+              <span class="min-w-0 truncate font-mono text-xs text-muted" title={redisTarget.key}>
+                {redisTarget.key}
+              </span>
+              {#if redisTarget.kind === 'string'}
+                <button type="button" class="btn ml-auto" onclick={openRedisString}>
+                  {t('grid.editValue')}
+                </button>
+              {:else if redisTarget.kind === 'hash'}
+                <button type="button" class="btn ml-auto" onclick={openRedisHash}>
+                  {t('grid.editHash')}
+                </button>
+              {/if}
+              <button type="button" class={redisTarget.kind === 'string' || redisTarget.kind === 'hash' ? 'btn' : 'btn ml-auto'}
+                onclick={() => (redisDelete = { key: redisTarget.key })}>
+                {t('grid.deleteKey')}
+              </button>
+            </div>
+            {#if redisTarget.kind !== 'string' && redisTarget.kind !== 'hash'}
+              <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
+                {t('grid.redisReadOnlyType', { kind: redisTarget.kind || 'unknown' })}
+              </p>
+            {/if}
+          {/if}
+          <div class="min-h-0 flex-1 overflow-auto p-3">
+            {#key tab.result}
+              {#each tab.result.documents as document, i (i)}
+                <div class="mb-3 grid gap-2">
+                  <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
+                  {#if mongoEdit && canEditDocuments}
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" class="btn" disabled={!documentIdJson(document)}
+                        onclick={() => openMongoEdit(i, document)}>
+                        {t('grid.editDocument')}
+                      </button>
+                      <button type="button" class="btn" disabled={!documentIdJson(document)}
+                        onclick={() => openMongoDelete(document)}>
+                        {t('grid.deleteDocument')}
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+              {:else}
+                <EmptyState text={t('workspace.noResults')} />
+              {/each}
+            {/key}
+          </div>
         </div>
       {/if}
     {/if}
@@ -331,4 +623,60 @@
       if (query !== undefined) void tab.run(query);
     }}
     oncancel={() => (pendingRun = null)} />
+{/if}
+
+{#if mongoDialog}
+  <TextEditDialog
+    title={mongoDialog.mode === 'insert' ? t('grid.insertDocument') : t('grid.editDocument')}
+    label={t('grid.documentJson')}
+    initial={mongoDialog.initial}
+    saveLabel={mongoDialog.mode === 'insert' ? t('grid.insertDocument') : t('grid.saveDocument')}
+    validate={(text) =>
+      parseDocumentObject(text, {
+        invalid: t('grid.documentJsonInvalid'),
+        object: t('grid.documentObjectRequired')
+      })}
+    onsave={saveMongo}
+    onclose={() => (mongoDialog = null)} />
+{/if}
+
+{#if mongoDelete}
+  <ConfirmDeleteDialog
+    title={t('grid.deleteDocumentTitle')}
+    message={t('grid.deleteDocumentConfirm', {
+      collection: `${mongoDelete.database}.${mongoDelete.collection}`,
+      keys: mongoDelete.documentId
+    })}
+    confirmLabel={t('grid.deleteDocument')}
+    onconfirm={confirmMongoDelete}
+    onclose={() => (mongoDelete = null)} />
+{/if}
+
+{#if redisStringDialog}
+  <TextEditDialog
+    title={t('grid.redisValueTitle', { key: redisStringDialog.key })}
+    label={t('grid.redisValueLabel')}
+    initial={redisStringDialog.initial}
+    saveLabel={t('grid.saveRow')}
+    onsave={saveRedisString}
+    onclose={() => (redisStringDialog = null)} />
+{/if}
+
+{#if redisHashDialog}
+  <RedisHashDialog
+    keyName={redisHashDialog.key}
+    fields={redisHashDialog.fields}
+    onaction={(action, field, value) =>
+      redisHashAction(redisHashDialog?.key ?? '', action, field, value)}
+    ondelete={() => redisHashDelete(redisHashDialog?.key ?? '')}
+    onclose={() => (redisHashDialog = null)} />
+{/if}
+
+{#if redisDelete}
+  <ConfirmDeleteDialog
+    title={t('grid.deleteKeyTitle')}
+    message={t('grid.deleteKeyConfirm', { key: redisDelete.key })}
+    confirmLabel={t('grid.deleteKey')}
+    onconfirm={confirmRedisDelete}
+    onclose={() => (redisDelete = null)} />
 {/if}

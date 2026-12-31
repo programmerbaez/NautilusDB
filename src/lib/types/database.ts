@@ -28,6 +28,7 @@ export interface ConnectionProfile {
   user: string;
   sslMode: SslMode;
   ssh: SshConfig | null;
+  readOnly?: boolean;
 }
 
 export interface DbObject {
@@ -63,6 +64,29 @@ export interface ColumnMeta {
 export interface TableColumn extends ColumnMeta {
   nullable: boolean;
   defaultValue?: string | null;
+  primaryKey?: boolean;
+  identity?: boolean;
+}
+
+export interface TableEdit {
+  schema: string;
+  table: string;
+  kind: 'table' | 'view';
+  primaryKey: string[];
+  columns: TableColumn[];
+}
+
+export type DocumentEdit =
+  | { engine: 'mongo'; database: string; collection: string }
+  | { engine: 'redis'; key: string; kind: string };
+
+export interface EditValue {
+  column: string;
+  cell: Cell;
+}
+
+export interface EditOutcome {
+  affected: number;
 }
 
 export interface ImportRowError {
@@ -84,5 +108,17 @@ export interface ExportPayload {
 }
 
 export type QueryResult =
-  | { type: 'table'; columns: ColumnMeta[]; rows: Cell[][]; affected: number; hasMore: boolean }
-  | { type: 'documents'; documents: unknown[]; hasMore: boolean };
+  | {
+      type: 'table';
+      columns: ColumnMeta[];
+      rows: Cell[][];
+      affected: number;
+      hasMore: boolean;
+      edit?: TableEdit | null;
+    }
+  | {
+      type: 'documents';
+      documents: unknown[];
+      hasMore: boolean;
+      edit?: DocumentEdit | null;
+    };

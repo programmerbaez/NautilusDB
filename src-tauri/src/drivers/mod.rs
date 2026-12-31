@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 
 use crate::{
+    edit::{EditValue, TableEdit},
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
     query::{Cell, ColumnMeta, QueryResult},
@@ -160,6 +161,92 @@ pub trait DatabaseDriver: Send + Sync {
             }),
         }
     }
+    /// Tipo de objeto SQL (`table` o `view`) o `None` si no existe.
+    async fn table_kind(&self, _schema: &str, _name: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Metadatos para habilitar la edición de un resultado tabular.
+    async fn edit_info(&self, schema: &str, name: &str) -> Result<Option<TableEdit>> {
+        let Some(kind) = self.table_kind(schema, name).await? else {
+            return Ok(None);
+        };
+        let columns = self.describe_table(schema, name).await?;
+        let primary_key = columns
+            .iter()
+            .filter(|column| column.primary_key)
+            .map(|column| column.name.clone())
+            .collect();
+        Ok(Some(TableEdit {
+            schema: schema.into(),
+            table: name.into(),
+            kind,
+            primary_key,
+            columns,
+        }))
+    }
+    async fn update_row(
+        &self,
+        _schema: &str,
+        _table: &str,
+        _keys: Vec<EditValue>,
+        _changes: Vec<EditValue>,
+    ) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite edición de filas SQL.".into(),
+        ))
+    }
+    async fn insert_row(
+        &self,
+        _schema: &str,
+        _table: &str,
+        _values: Vec<EditValue>,
+    ) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite inserción de filas SQL.".into(),
+        ))
+    }
+    async fn delete_row(&self, _schema: &str, _table: &str, _keys: Vec<EditValue>) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite eliminación de filas SQL.".into(),
+        ))
+    }
+    async fn insert_document(
+        &self,
+        _database: &str,
+        _collection: &str,
+        _document: &str,
+    ) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite insertar documentos.".into(),
+        ))
+    }
+    async fn update_document(
+        &self,
+        _database: &str,
+        _collection: &str,
+        _id: &str,
+        _document: &str,
+    ) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite actualizar documentos.".into(),
+        ))
+    }
+    async fn delete_document(&self, _database: &str, _collection: &str, _id: &str) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite eliminar documentos.".into(),
+        ))
+    }
+    async fn redis_edit(
+        &self,
+        _key: &str,
+        _action: &str,
+        _field: Option<&str>,
+        _value: Option<&Cell>,
+    ) -> Result<u64> {
+        Err(AppError::Invalid(
+            "Este motor no admite edición de claves Redis.".into(),
+        ))
+    }
     async fn disconnect(&self);
 }
 
@@ -244,6 +331,60 @@ impl DatabaseDriver for Tunneled {
         statements: &[String],
     ) -> std::result::Result<(), ImportFailure> {
         self.driver.import_statements(statements).await
+    }
+    async fn table_kind(&self, schema: &str, name: &str) -> Result<Option<String>> {
+        self.driver.table_kind(schema, name).await
+    }
+    async fn edit_info(&self, schema: &str, name: &str) -> Result<Option<TableEdit>> {
+        self.driver.edit_info(schema, name).await
+    }
+    async fn update_row(
+        &self,
+        schema: &str,
+        table: &str,
+        keys: Vec<EditValue>,
+        changes: Vec<EditValue>,
+    ) -> Result<u64> {
+        self.driver.update_row(schema, table, keys, changes).await
+    }
+    async fn insert_row(&self, schema: &str, table: &str, values: Vec<EditValue>) -> Result<u64> {
+        self.driver.insert_row(schema, table, values).await
+    }
+    async fn delete_row(&self, schema: &str, table: &str, keys: Vec<EditValue>) -> Result<u64> {
+        self.driver.delete_row(schema, table, keys).await
+    }
+    async fn insert_document(
+        &self,
+        database: &str,
+        collection: &str,
+        document: &str,
+    ) -> Result<u64> {
+        self.driver
+            .insert_document(database, collection, document)
+            .await
+    }
+    async fn update_document(
+        &self,
+        database: &str,
+        collection: &str,
+        id: &str,
+        document: &str,
+    ) -> Result<u64> {
+        self.driver
+            .update_document(database, collection, id, document)
+            .await
+    }
+    async fn delete_document(&self, database: &str, collection: &str, id: &str) -> Result<u64> {
+        self.driver.delete_document(database, collection, id).await
+    }
+    async fn redis_edit(
+        &self,
+        key: &str,
+        action: &str,
+        field: Option<&str>,
+        value: Option<&Cell>,
+    ) -> Result<u64> {
+        self.driver.redis_edit(key, action, field, value).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;

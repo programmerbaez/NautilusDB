@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
+    edit::DocumentEdit,
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{safe_numbers, QueryResult},
@@ -72,6 +73,42 @@ impl MongoDriver {
             client: Client::with_options(options).map_err(failed)?,
             database: profile.database.clone(),
         })
+    }
+
+    fn resolve_database(&self, database: &str) -> Result<String> {
+        let name = if database.is_empty() {
+            self.database.clone()
+        } else {
+            database.to_string()
+        };
+        if name.is_empty() {
+            return Err(AppError::Invalid(
+                "Indica \"database\" en la consulta.".into(),
+            ));
+        }
+        Ok(name)
+    }
+}
+
+fn check_collection(collection: &str) -> Result<()> {
+    if collection.trim().is_empty() {
+        return Err(AppError::Invalid("Indica la colección a editar.".into()));
+    }
+    Ok(())
+}
+
+fn parse_bson(text: &str) -> Result<Bson> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| AppError::Invalid(format!("JSON no válido: {e}")))?;
+    Bson::try_from(value).map_err(|_| AppError::Invalid("Valor BSON no válido.".into()))
+}
+
+fn parse_document(text: &str) -> Result<Document> {
+    match parse_bson(text)? {
+        Bson::Document(document) => Ok(document),
+        _ => Err(AppError::Invalid(
+            "El documento debe ser un objeto JSON.".into(),
+        )),
     }
 }
 
@@ -157,6 +194,10 @@ impl DatabaseDriver for MongoDriver {
         Ok(QueryResult::Documents {
             documents,
             has_more,
+            edit: Some(DocumentEdit::Mongo {
+                database,
+                collection: find.collection.clone(),
+            }),
         })
     }
 
@@ -166,6 +207,65 @@ impl DatabaseDriver for MongoDriver {
             json!(schema),
             json!(name)
         ))
+    }
+
+    async fn insert_document(
+        &self,
+        database: &str,
+        collection: &str,
+        document: &str,
+    ) -> Result<u64> {
+        let database = self.resolve_database(database)?;
+        check_collection(collection)?;
+        let document = parse_document(document)?;
+        self.client
+            .database(&database)
+            .collection::<Document>(collection)
+            .insert_one(document)
+            .await
+            .map_err(failed)?;
+        Ok(1)
+    }
+
+    async fn update_document(
+        &self,
+        database: &str,
+        collection: &str,
+        id: &str,
+        document: &str,
+    ) -> Result<u64> {
+        let database = self.resolve_database(database)?;
+        check_collection(collection)?;
+        let id = parse_bson(id)?;
+        let mut changes = parse_document(document)?;
+        changes.remove("_id");
+        if changes.is_empty() {
+            return Err(AppError::Invalid(
+                "No hay cambios que guardar en el documento.".into(),
+            ));
+        }
+        let result = self
+            .client
+            .database(&database)
+            .collection::<Document>(collection)
+            .update_one(doc! { "_id": id }, doc! { "$set": changes })
+            .await
+            .map_err(failed)?;
+        Ok(result.modified_count)
+    }
+
+    async fn delete_document(&self, database: &str, collection: &str, id: &str) -> Result<u64> {
+        let database = self.resolve_database(database)?;
+        check_collection(collection)?;
+        let id = parse_bson(id)?;
+        let result = self
+            .client
+            .database(&database)
+            .collection::<Document>(collection)
+            .delete_one(doc! { "_id": id })
+            .await
+            .map_err(failed)?;
+        Ok(result.deleted_count)
     }
 
     async fn disconnect(&self) {

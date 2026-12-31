@@ -5,10 +5,12 @@ use tauri::State;
 use crate::{
     diagnostics,
     drivers::DatabaseDriver,
+    edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
-    query::{valid_page_size, QueryResult},
+    query::{valid_page_size, ColumnMeta, QueryResult},
     state::AppState,
+    transfer,
 };
 
 pub(crate) async fn driver(state: &AppState, id: &str) -> Result<Arc<dyn DatabaseDriver>> {
@@ -44,14 +46,33 @@ pub async fn execute_query(
             ));
         }
         let driver = driver(&state, &id).await?;
-        tokio::time::timeout(
+        let mut result = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
             driver.execute_query(&query, page, page_size),
         )
         .await
         .map_err(|_| {
             AppError::Timeout(format!("La consulta superó los {timeout_secs} segundos."))
-        })?
+        })??;
+        if let QueryResult::Table {
+            columns,
+            edit: meta,
+            ..
+        } = &mut result
+        {
+            if meta.is_none() {
+                if let Some((schema, table)) =
+                    edit::simple_select_target(&query, transfer::dialect(driver.engine()))
+                {
+                    if let Ok(Some(info)) = driver.edit_info(&schema, &table).await {
+                        if columns_match(columns, &info) {
+                            *meta = Some(info);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(result)
     }
     .await;
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -95,6 +116,14 @@ pub async fn execute_query(
         }
     }
     result
+}
+
+fn columns_match(columns: &[ColumnMeta], info: &TableEdit) -> bool {
+    columns.len() == info.columns.len()
+        && columns
+            .iter()
+            .zip(info.columns.iter())
+            .all(|(column, target)| column.name.eq_ignore_ascii_case(&target.name))
 }
 
 #[tauri::command]

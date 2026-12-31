@@ -48,6 +48,8 @@ pub struct ConnectionProfile {
     pub ssl_mode: SslMode,
     #[serde(default)]
     pub ssh: Option<SshConfig>,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 fn storage(e: impl std::fmt::Display) -> AppError {

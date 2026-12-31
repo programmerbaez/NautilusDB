@@ -7,6 +7,7 @@ use sqlx::{
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
+    edit::{self, EditValue},
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
     query::{
@@ -191,6 +192,17 @@ impl SqliteDriver {
     }
 }
 
+fn sqlite_bind<'q>(
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    cell: &'q Cell,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+    match cell {
+        Cell::Null => query.bind(Option::<String>::None),
+        Cell::Binary { .. } => query.bind(edit::bind_bytes(cell)),
+        _ => query.bind(edit::bind_text(cell)),
+    }
+}
+
 #[async_trait]
 impl DatabaseDriver for SqliteDriver {
     async fn ping(&self) -> Result<()> {
@@ -262,21 +274,151 @@ impl DatabaseDriver for SqliteDriver {
             transfer::quote_identifier(name, transfer::Dialect::Sqlite)
         );
         let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        let pk_rows = rows
+            .iter()
+            .filter(|row| row.try_get::<i64, _>(5).unwrap_or(0) > 0)
+            .count();
+        let ddl_row =
+            sqlx::query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?;
+        let ddl: String = match ddl_row {
+            Some(row) => row.try_get::<Option<String>, _>(0)?.unwrap_or_default(),
+            None => String::new(),
+        };
+        let without_rowid = ddl.to_ascii_uppercase().contains("WITHOUT ROWID");
         rows.iter()
             .map(|row| {
                 let name: String = row.try_get(1)?;
                 let type_name: String = row.try_get(2)?;
                 let not_null: i64 = row.try_get(3)?;
                 let default_value: Option<String> = row.try_get(4)?;
+                let pk_order: i64 = row.try_get(5)?;
+                let primary_key = pk_order > 0;
+                let identity = primary_key
+                    && pk_rows == 1
+                    && !without_rowid
+                    && type_name.trim().eq_ignore_ascii_case("INTEGER");
                 Ok(TableColumn {
                     kind: sqlite_kind(&type_name),
                     name,
                     type_name,
-                    nullable: not_null == 0,
+                    nullable: not_null == 0 && !primary_key,
                     default_value,
+                    primary_key,
+                    identity,
                 })
             })
             .collect()
+    }
+
+    async fn table_kind(&self, schema: &str, name: &str) -> Result<Option<String>> {
+        let _ = schema;
+        let row = sqlx::query(
+            "SELECT type FROM sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        )
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn update_row(
+        &self,
+        schema: &str,
+        table: &str,
+        keys: Vec<EditValue>,
+        changes: Vec<EditValue>,
+    ) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let changes = edit::resolve_changes(&columns, &changes)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in changes.iter().chain(keys.iter()) {
+            query = sqlite_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn insert_row(&self, schema: &str, table: &str, values: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let values = edit::resolve_insert(&columns, &values)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::insert_sql(&table_ref, &values, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &values {
+            query = sqlite_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn delete_row(&self, schema: &str, table: &str, keys: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &keys {
+            query = sqlite_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
     }
 
     async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
@@ -349,6 +491,7 @@ mod tests {
             user: String::new(),
             ssl_mode: crate::profiles::SslMode::Disable,
             ssh: None,
+            read_only: false,
         }
     }
 
@@ -850,5 +993,285 @@ mod tests {
             panic!("se esperaba una tabla");
         };
         number_i64(&rows[0][0])
+    }
+
+    fn edit_value(column: &str, cell: Cell) -> crate::edit::EditValue {
+        crate::edit::EditValue {
+            column: column.into(),
+            cell,
+        }
+    }
+
+    #[tokio::test]
+    async fn detecta_pk_identidad_vistas_y_tablas_sin_pk() {
+        let (driver, path) = seeded().await;
+        let columns = driver.describe_table("main", "items").await.unwrap();
+        assert_eq!(columns.len(), 2);
+        assert!(columns[0].primary_key);
+        assert!(columns[0].identity);
+        assert!(!columns[0].nullable);
+        assert!(!columns[1].primary_key);
+        assert!(!columns[1].nullable);
+
+        let info = driver
+            .edit_info("main", "items")
+            .await
+            .unwrap()
+            .expect("items es editable");
+        assert_eq!(info.kind, "table");
+        assert_eq!(info.primary_key, vec!["id".to_string()]);
+
+        driver
+            .run_script(
+                "CREATE TABLE logs (msg TEXT); \
+                 CREATE TABLE codes (a TEXT NOT NULL, b INTEGER NOT NULL, label TEXT, PRIMARY KEY (a, b)); \
+                 CREATE VIEW item_labels AS SELECT id, label FROM items;",
+            )
+            .await
+            .unwrap();
+
+        let logs = driver.edit_info("main", "logs").await.unwrap().unwrap();
+        assert!(logs.primary_key.is_empty());
+        assert!(driver
+            .insert_row("main", "logs", vec![edit_value("msg", Cell::text("no"))])
+            .await
+            .is_err());
+        assert!(driver
+            .update_row(
+                "main",
+                "logs",
+                vec![edit_value("msg", Cell::text("x"))],
+                vec![edit_value("msg", Cell::text("y"))]
+            )
+            .await
+            .is_err());
+
+        let codes = driver.edit_info("main", "codes").await.unwrap().unwrap();
+        assert_eq!(codes.primary_key, vec!["a".to_string(), "b".to_string()]);
+        assert!(codes.columns[0].primary_key && !codes.columns[0].identity);
+        assert!(codes.columns[1].primary_key);
+
+        let view = driver
+            .edit_info("main", "item_labels")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(view.kind, "view");
+        assert!(view.primary_key.is_empty());
+        assert!(driver
+            .update_row(
+                "main",
+                "item_labels",
+                vec![edit_value("id", Cell::number("1"))],
+                vec![edit_value("label", Cell::text("x"))]
+            )
+            .await
+            .is_err());
+        assert!(driver
+            .insert_row(
+                "main",
+                "item_labels",
+                vec![edit_value("label", Cell::text("x"))]
+            )
+            .await
+            .is_err());
+
+        assert!(driver
+            .edit_info("main", "inexistente")
+            .await
+            .unwrap()
+            .is_none());
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn crud_parametrizado_sqlite_con_comillas_nulos_y_binarios() {
+        let path =
+            std::env::temp_dir().join(format!("nautilusdb-edit-{}.sqlite", uuid::Uuid::new_v4()));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, \
+                 note TEXT, payload BLOB, price NUMERIC); \
+                 CREATE TABLE codes (a TEXT NOT NULL, b INTEGER NOT NULL, label TEXT, \
+                 PRIMARY KEY (a, b));",
+            )
+            .await
+            .unwrap();
+
+        let tricky = "O'Brien \"quoted\" \n x'; DROP TABLE products; --";
+        let insert = driver
+            .insert_row(
+                "main",
+                "products",
+                vec![
+                    edit_value("name", Cell::text(tricky)),
+                    edit_value("note", Cell::Null),
+                    edit_value("payload", Cell::binary(&[0, 255, 16, 128])),
+                    edit_value("price", Cell::number("12.5")),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(insert, 1);
+
+        let QueryResult::Table { rows, .. } = driver
+            .execute_query("SELECT * FROM products ORDER BY id", 0, 100)
+            .await
+            .unwrap()
+        else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], Cell::number("1"));
+        assert_eq!(rows[0][1], Cell::text(tricky));
+        assert_eq!(rows[0][2], Cell::Null);
+        assert_eq!(rows[0][3], Cell::binary(&[0, 255, 16, 128]));
+        assert_eq!(rows[0][4], Cell::number("12.5"));
+
+        let update = driver
+            .update_row(
+                "main",
+                "products",
+                vec![edit_value("id", Cell::number("1"))],
+                vec![
+                    edit_value("name", Cell::text("nuevo 'valor'")),
+                    edit_value("note", Cell::text("")),
+                    edit_value("payload", Cell::binary(&[1, 2, 3, 254])),
+                    edit_value("price", Cell::number("99.95")),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(update, 1);
+
+        let QueryResult::Table { rows, .. } = driver
+            .execute_query("SELECT * FROM products WHERE id = 1", 0, 100)
+            .await
+            .unwrap()
+        else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(rows[0][1], Cell::text("nuevo 'valor'"));
+        assert_eq!(rows[0][2], Cell::text(""));
+        assert_eq!(rows[0][3], Cell::binary(&[1, 2, 3, 254]));
+        assert_eq!(rows[0][4], Cell::number("99.95"));
+
+        assert_eq!(
+            driver
+                .update_row(
+                    "main",
+                    "products",
+                    vec![edit_value("id", Cell::number("999"))],
+                    vec![edit_value("name", Cell::text("fantasma"))]
+                )
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(driver
+            .update_row(
+                "main",
+                "products",
+                vec![edit_value("id", Cell::number("1"))],
+                vec![edit_value("name", Cell::Null)]
+            )
+            .await
+            .is_err());
+
+        assert_eq!(
+            driver
+                .delete_row(
+                    "main",
+                    "products",
+                    vec![edit_value("id", Cell::number("1"))]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(typed_count(&driver, "products").await, 0);
+
+        driver
+            .insert_row(
+                "main",
+                "codes",
+                vec![
+                    edit_value("a", Cell::text("clave'1")),
+                    edit_value("b", Cell::number("2")),
+                    edit_value("label", Cell::Null),
+                ],
+            )
+            .await
+            .unwrap();
+        driver
+            .insert_row(
+                "main",
+                "codes",
+                vec![
+                    edit_value("a", Cell::text("clave'1")),
+                    edit_value("b", Cell::number("3")),
+                    edit_value("label", Cell::text("otra")),
+                ],
+            )
+            .await
+            .unwrap();
+        let keys = vec![
+            edit_value("a", Cell::text("clave'1")),
+            edit_value("b", Cell::number("2")),
+        ];
+        assert_eq!(
+            driver
+                .update_row(
+                    "main",
+                    "codes",
+                    keys.clone(),
+                    vec![edit_value("label", Cell::text("actualizada"))]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let QueryResult::Table { rows, .. } = driver
+            .execute_query("SELECT a, b, label FROM codes ORDER BY b", 0, 100)
+            .await
+            .unwrap()
+        else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(rows[0][2], Cell::text("actualizada"));
+        assert_eq!(rows[1][2], Cell::text("otra"));
+        assert_eq!(driver.delete_row("main", "codes", keys).await.unwrap(), 1);
+        assert_eq!(typed_count(&driver, "codes").await, 1);
+
+        driver
+            .insert_row(
+                "main",
+                "codes",
+                vec![
+                    edit_value("a", Cell::text("dup")),
+                    edit_value("b", Cell::number("1")),
+                ],
+            )
+            .await
+            .unwrap();
+        assert!(driver
+            .insert_row(
+                "main",
+                "codes",
+                vec![
+                    edit_value("a", Cell::text("dup")),
+                    edit_value("b", Cell::number("1")),
+                ]
+            )
+            .await
+            .is_err());
+        assert_eq!(typed_count(&driver, "codes").await, 2);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -4,6 +4,8 @@ import type {
   Cell,
   ConnectionProfile,
   DbObject,
+  EditOutcome,
+  EditValue,
   ExportPayload,
   ImportOutcome,
   QueryResult,
@@ -58,6 +60,58 @@ export const importRows = (
   columns: string[],
   rows: Cell[][]
 ) => invoke<ImportOutcome>('import_rows', { id, schema, table, columns, rows });
+export const updateRow = (
+  id: string,
+  schema: string,
+  table: string,
+  keys: EditValue[],
+  changes: EditValue[]
+) => invoke<EditOutcome>('update_row', { id, schema, table, keys, changes });
+export const insertRow = (
+  id: string,
+  schema: string,
+  table: string,
+  values: EditValue[]
+) => invoke<EditOutcome>('insert_row', { id, schema, table, values });
+export const deleteRow = (
+  id: string,
+  schema: string,
+  table: string,
+  keys: EditValue[]
+) => invoke<EditOutcome>('delete_row', { id, schema, table, keys });
+export const insertDocument = (
+  id: string,
+  database: string,
+  collection: string,
+  document: string
+) => invoke<EditOutcome>('insert_document', { id, database, collection, document });
+export const updateDocument = (
+  id: string,
+  database: string,
+  collection: string,
+  documentId: string,
+  document: string
+) =>
+  invoke<EditOutcome>('update_document', {
+    id,
+    database,
+    collection,
+    documentId,
+    document
+  });
+export const deleteDocument = (
+  id: string,
+  database: string,
+  collection: string,
+  documentId: string
+) => invoke<EditOutcome>('delete_document', { id, database, collection, documentId });
+export const redisEdit = (
+  id: string,
+  key: string,
+  action: 'set' | 'hset' | 'hdel' | 'del',
+  field: string | null,
+  value: Cell | null
+) => invoke<EditOutcome>('redis_edit', { id, key, action, field, value });
 export const exportDiagnostics = (path: string | null) =>
   invoke<string>('export_diagnostics', { path });
 export const saveExportFile = (path: string, contents: string) =>

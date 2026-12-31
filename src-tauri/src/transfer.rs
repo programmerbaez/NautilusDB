@@ -18,6 +18,8 @@ pub struct TableColumn {
     pub kind: CellKind,
     pub nullable: bool,
     pub default_value: Option<String>,
+    pub primary_key: bool,
+    pub identity: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -429,7 +431,10 @@ fn cell_display(cell: &Cell) -> Option<String> {
     }
 }
 
-fn normalize_cell(cell: &Cell, column: &TableColumn) -> std::result::Result<Cell, String> {
+pub(crate) fn normalize_cell(
+    cell: &Cell,
+    column: &TableColumn,
+) -> std::result::Result<Cell, String> {
     if matches!(cell, Cell::Null) {
         return if column.nullable {
             Ok(Cell::Null)
@@ -597,6 +602,8 @@ pub fn table_column(name: &str, type_name: &str, kind: CellKind, nullable: bool)
         kind,
         nullable,
         default_value: None,
+        primary_key: false,
+        identity: false,
     }
 }
 

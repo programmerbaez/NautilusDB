@@ -9,6 +9,7 @@ use sqlx::{
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
+    edit::{self, EditValue},
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{
@@ -231,7 +232,10 @@ impl DatabaseDriver for PostgresDriver {
     async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
         let rows = sqlx::query(
             "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text, \
-             t.typname::text, NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid)::text \
+             t.typname::text, NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid)::text, \
+             EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary \
+                     AND a.attnum = ANY(i.indkey)), \
+             (a.attidentity <> '' OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%') \
              FROM pg_attribute a \
              JOIN pg_class c ON c.oid = a.attrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -251,15 +255,130 @@ impl DatabaseDriver for PostgresDriver {
                 let typname: String = row.try_get(2)?;
                 let nullable: bool = row.try_get(3)?;
                 let default_value: Option<String> = row.try_get(4)?;
+                let primary_key: bool = row.try_get(5)?;
+                let identity: bool = row.try_get(6)?;
                 Ok(TableColumn {
                     name,
                     kind: pg_kind(&typname),
                     type_name,
-                    nullable,
+                    nullable: nullable && !primary_key,
                     default_value,
+                    primary_key,
+                    identity,
                 })
             })
             .collect()
+    }
+
+    async fn table_kind(&self, schema: &str, name: &str) -> Result<Option<String>> {
+        let row = sqlx::query(
+            "SELECT CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END::text \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+             AND c.relkind IN ('r', 'p', 'v', 'm', 'f')",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn update_row(
+        &self,
+        schema: &str,
+        table: &str,
+        keys: Vec<EditValue>,
+        changes: Vec<EditValue>,
+    ) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let changes = edit::resolve_changes(&columns, &changes)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in changes.iter().chain(keys.iter()) {
+            query = query.bind(edit::bind_text(&item.cell));
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn insert_row(&self, schema: &str, table: &str, values: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let values = edit::resolve_insert(&columns, &values)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::insert_sql(&table_ref, &values, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &values {
+            query = query.bind(edit::bind_text(&item.cell));
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn delete_row(&self, schema: &str, table: &str, keys: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &keys {
+            query = query.bind(edit::bind_text(&item.cell));
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
     }
 
     async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {

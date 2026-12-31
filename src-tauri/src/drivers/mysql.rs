@@ -9,6 +9,7 @@ use sqlx::{
 
 use super::{DatabaseDriver, DbObject};
 use crate::{
+    edit::{self, EditValue},
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{
@@ -170,6 +171,17 @@ impl MySqlDriver {
     }
 }
 
+fn mysql_bind<'q>(
+    query: sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments>,
+    cell: &Cell,
+) -> sqlx::query::Query<'q, sqlx::MySql, sqlx::mysql::MySqlArguments> {
+    match cell {
+        Cell::Null => query.bind(Option::<String>::None),
+        Cell::Binary { .. } => query.bind(edit::bind_bytes(cell)),
+        _ => query.bind(edit::bind_text(cell)),
+    }
+}
+
 #[async_trait]
 impl DatabaseDriver for MySqlDriver {
     async fn ping(&self) -> Result<()> {
@@ -242,7 +254,8 @@ impl DatabaseDriver for MySqlDriver {
     async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
         let rows = sqlx::query(
             "SELECT CAST(column_name AS CHAR), CAST(column_type AS CHAR), \
-             CAST(is_nullable AS CHAR), CAST(column_default AS CHAR) \
+             CAST(is_nullable AS CHAR), CAST(column_default AS CHAR), \
+             CAST(column_key AS CHAR), CAST(extra AS CHAR) \
              FROM information_schema.columns \
              WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? \
              ORDER BY ordinal_position",
@@ -257,15 +270,137 @@ impl DatabaseDriver for MySqlDriver {
                 let type_name: String = row.try_get(1)?;
                 let nullable: String = row.try_get(2)?;
                 let default_value: Option<String> = row.try_get(3)?;
+                let column_key: String = row.try_get(4)?;
+                let extra: String = row.try_get(5)?;
+                let primary_key = column_key.eq_ignore_ascii_case("PRI");
+                let identity = primary_key && extra.to_ascii_lowercase().contains("auto_increment");
                 Ok(TableColumn {
                     kind: mysql_kind(&type_name),
                     name,
                     type_name,
-                    nullable: nullable.eq_ignore_ascii_case("YES"),
+                    nullable: nullable.eq_ignore_ascii_case("YES") && !primary_key,
                     default_value,
+                    primary_key,
+                    identity,
                 })
             })
             .collect()
+    }
+
+    async fn table_kind(&self, schema: &str, name: &str) -> Result<Option<String>> {
+        let row = sqlx::query(
+            "SELECT CAST(table_type AS CHAR) FROM information_schema.tables \
+             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ?",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => {
+                let kind: String = row.try_get(0)?;
+                Ok(Some(if kind.eq_ignore_ascii_case("VIEW") {
+                    "view".into()
+                } else {
+                    "table".into()
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn update_row(
+        &self,
+        schema: &str,
+        table: &str,
+        keys: Vec<EditValue>,
+        changes: Vec<EditValue>,
+    ) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let changes = edit::resolve_changes(&columns, &changes)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in changes.iter().chain(keys.iter()) {
+            query = mysql_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn insert_row(&self, schema: &str, table: &str, values: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let values = edit::resolve_insert(&columns, &values)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::insert_sql(&table_ref, &values, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &values {
+            query = mysql_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn delete_row(&self, schema: &str, table: &str, keys: Vec<EditValue>) -> Result<u64> {
+        let kind = self
+            .table_kind(schema, table)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró la tabla \"{table}\".")))?;
+        let columns = self.describe_table(schema, table).await?;
+        edit::validate_target(&columns, &kind)?;
+        let keys = edit::resolve_keys(&columns, &keys)?;
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, table, dialect);
+        let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
+        let mut query = sqlx::query(&sql);
+        for item in &keys {
+            query = mysql_bind(query, &item.cell);
+        }
+        let mut tx = self.pool.begin().await?;
+        let outcome = query.execute(&mut *tx).await;
+        match outcome {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result.rows_affected())
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
     }
 
     async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {

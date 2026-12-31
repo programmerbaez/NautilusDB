@@ -21,13 +21,13 @@ export class Tab {
     this.title = title;
   }
 
-  async run(query: string, page = 0) {
+  async run(query: string, page = 0, record = true) {
     if (this.busy || !query.trim()) return;
     const pageSize = page === 0 ? workbench.pageSize : this.pageSize;
     this.busy = true;
     this.error = null;
     toasts.dismissKind('error');
-    if (page === 0) workbench.record(this.profile.id, query);
+    if (record && page === 0) workbench.record(this.profile.id, query);
     try {
       this.result = await executeQuery(
         this.profile.id,
@@ -41,10 +41,19 @@ export class Tab {
       this.pageSize = pageSize;
     } catch (e) {
       this.error = e;
-      if (page === 0) this.result = null;
+      if (record && page === 0) this.result = null;
       toasts.errorText(errorMessage(e));
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** Re-ejecuta la consulta actual en la misma página sin registrarla en el historial. */
+  async refresh() {
+    if (this.busy || !this.executed.trim()) return;
+    await this.run(this.executed, this.page, false);
+    if (this.result?.type === 'table' && this.result.rows.length === 0 && this.page > 0) {
+      await this.run(this.executed, this.page - 1, false);
     }
   }
 

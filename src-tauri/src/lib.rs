@@ -1,5 +1,6 @@
 mod commands;
 mod diagnostics;
+mod edit;
 pub mod drivers;
 pub mod error;
 mod logging;
@@ -56,6 +57,13 @@ pub fn run() {
             queries::import_sql,
             queries::execute_query,
             queries::default_query,
+            commands::edit::update_row,
+            commands::edit::insert_row,
+            commands::edit::delete_row,
+            commands::edit::insert_document,
+            commands::edit::update_document,
+            commands::edit::delete_document,
+            commands::edit::redis_edit,
             commands::transfer::read_import_file,
             commands::transfer::describe_table,
             commands::transfer::export_table,
