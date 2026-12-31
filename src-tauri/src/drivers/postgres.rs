@@ -10,11 +10,12 @@ use sqlx::{
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
-    profiles::{ConnectionProfile, SslMode},
+    profiles::{ConnectionProfile, Engine, SslMode},
     query::{
         hex_decode, iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta,
         Page, QueryResult,
     },
+    transfer::{self, ImportFailure, TableColumn},
 };
 
 fn pg_kind(type_name: &str) -> CellKind {
@@ -221,6 +222,180 @@ impl DatabaseDriver for PostgresDriver {
             .execute(sqlx::raw_sql("ROLLBACK"))
             .await?;
         Ok(outcome?.rows_affected())
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::Postgresql
+    }
+
+    async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
+        let rows = sqlx::query(
+            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text, \
+             t.typname::text, NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid)::text \
+             FROM pg_attribute a \
+             JOIN pg_class c ON c.oid = a.attrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let name: String = row.try_get(0)?;
+                let type_name: String = row.try_get(1)?;
+                let typname: String = row.try_get(2)?;
+                let nullable: bool = row.try_get(3)?;
+                let default_value: Option<String> = row.try_get(4)?;
+                Ok(TableColumn {
+                    name,
+                    kind: pg_kind(&typname),
+                    type_name,
+                    nullable,
+                    default_value,
+                })
+            })
+            .collect()
+    }
+
+    async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
+        let kind_row = sqlx::query(
+            "SELECT c.relkind::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        let kind: String = match kind_row {
+            Some(row) => row.try_get(0)?,
+            None => {
+                return Err(AppError::Invalid(format!(
+                    "No se encontró la tabla \"{name}\"."
+                )))
+            }
+        };
+        let table_ref = transfer::sql_table_ref(schema, name, transfer::Dialect::Postgres);
+        if kind == "v" || kind == "m" {
+            let row = sqlx::query(
+                "SELECT pg_get_viewdef(c.oid, true)::text FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2",
+            )
+            .bind(schema)
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| {
+                AppError::Invalid(format!("No se encontró la definición de \"{name}\"."))
+            })?;
+            let definition: String = row.try_get(0)?;
+            let keyword = if kind == "m" {
+                "MATERIALIZED VIEW"
+            } else {
+                "VIEW"
+            };
+            return Ok(format!(
+                "CREATE {keyword} {table_ref} AS\n{}",
+                definition.trim().trim_end_matches(';')
+            ));
+        }
+
+        let rows = sqlx::query(
+            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod)::text, \
+             pg_get_expr(d.adbin, d.adrelid)::text, NOT a.attnotnull \
+             FROM pg_attribute a \
+             JOIN pg_class c ON c.oid = a.attrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        if rows.is_empty() {
+            return Err(AppError::Invalid(format!(
+                "No se encontró la definición de \"{name}\"."
+            )));
+        }
+        let mut parts = Vec::with_capacity(rows.len() + 1);
+        for row in &rows {
+            let column: String = row.try_get(0)?;
+            let type_name: String = row.try_get(1)?;
+            let default_value: Option<String> = row.try_get(2)?;
+            let nullable: bool = row.try_get(3)?;
+            let mut line = format!(
+                "  {} {}",
+                transfer::quote_identifier(&column, transfer::Dialect::Postgres),
+                type_name
+            );
+            if let Some(default) = default_value {
+                line.push_str(&format!(" DEFAULT {default}"));
+            }
+            if !nullable {
+                line.push_str(" NOT NULL");
+            }
+            parts.push(line);
+        }
+        let pk_rows = sqlx::query(
+            "SELECT a.attname::text FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) \
+             WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary \
+             ORDER BY array_position(i.indkey, a.attnum)",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        if !pk_rows.is_empty() {
+            let keys = pk_rows
+                .iter()
+                .map(|row| {
+                    let column: String = row.try_get(0)?;
+                    Ok(transfer::quote_identifier(
+                        &column,
+                        transfer::Dialect::Postgres,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            parts.push(format!("  PRIMARY KEY ({})", keys.join(", ")));
+        }
+        Ok(format!(
+            "CREATE TABLE {table_ref} (\n{}\n)",
+            parts.join(",\n")
+        ))
+    }
+
+    async fn import_statements(
+        &self,
+        statements: &[String],
+    ) -> std::result::Result<(), ImportFailure> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+                let _ = tx.rollback().await;
+                return Err(ImportFailure::Statement {
+                    index,
+                    error: error.into(),
+                });
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))
     }
 
     async fn disconnect(&self) {

@@ -9,6 +9,8 @@
   import Unplug from '@lucide/svelte/icons/unplug';
   import { tick } from 'svelte';
   import ConnectionDialog from './ConnectionDialog.svelte';
+  import ExportDataDialog from './ExportDataDialog.svelte';
+  import ImportDataDialog from './ImportDataDialog.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
@@ -26,6 +28,13 @@
   let loading = $state(true);
   let filter = $state('');
   let pending = $state<{ path: string; id: string; name: string } | null>(null);
+  let activeObject = $state<{ id: string; object: DbObject } | null>(null);
+  let importData = $state<{
+    profile: ConnectionProfile;
+    path: string | null;
+    target: DbObject | null;
+  } | null>(null);
+  let exportData = $state<{ profile: ConnectionProfile; object: DbObject } | null>(null);
   let root: HTMLElement;
   let confirmButton = $state<HTMLButtonElement>();
   let importRun = $state<HTMLButtonElement>();
@@ -67,6 +76,7 @@
   const shut = (id: string) => run(id, async () => {
     await bridge.disconnect(id);
     delete objects[id];
+    if (activeObject?.id === id) activeObject = null;
     session.forget(id);
   });
 
@@ -104,14 +114,31 @@
     importButton?.focus();
   }
 
-  /** SQLite se añade como conexión; un .sql se ejecuta en la conexión activa. */
+  const sqlEngine = (engine: string) => ['sqlite', 'postgresql', 'mariadb'].includes(engine);
+
+  /** SQLite se añade como conexión; .sql se ejecuta; CSV/JSON abre la importación con mapeo. */
   async function importFile() {
     pending = null;
     const path = await pickFile({
-      filters: [{ name: t('sidebar.importFilterName'), extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
+      filters: [
+        {
+          name: t('sidebar.importFilterName'),
+          extensions: ['sql', 'sqlite', 'sqlite3', 'db', 'csv', 'json']
+        }
+      ]
     });
     if (!path) return;
-    if (!path.toLowerCase().endsWith('.sql')) {
+    const lower = path.toLowerCase();
+    if (lower.endsWith('.csv') || lower.endsWith('.json')) {
+      const target = session.current?.profile;
+      if (!target || !objects[target.id] || !sqlEngine(target.engine)) {
+        toasts.warning('sidebar.openSqlFirst');
+        return;
+      }
+      importData = { profile: target, path, target: null };
+      return;
+    }
+    if (!lower.endsWith('.sql')) {
       await run('import', async () => {
         const saved = await bridge.saveProfile(
           { ...blank(), engine: 'sqlite', name: path.split(/[\\/]/).pop()!, host: '', port: 0,
@@ -124,7 +151,7 @@
       return;
     }
     const target = session.current?.profile;
-    if (!target || !objects[target.id] || ['mongodb', 'redis'].includes(target.engine)) {
+    if (!target || !objects[target.id] || !sqlEngine(target.engine)) {
       toasts.warning('sidebar.openSqlFirst');
       return;
     }
@@ -262,7 +289,10 @@
                 <button type="button" role="treeitem" aria-level={1} aria-selected="false"
                   aria-posinset={index + 1} aria-setsize={visibleTree(objects[p.id]).length}
                   class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
-                  title={objectLabel(o)} onclick={() => session.openObject(p, o)}>{objectLabel(o)}</button>
+                  title={objectLabel(o)} onclick={() => {
+                    activeObject = { id: p.id, object: o };
+                    session.openObject(p, o);
+                  }}>{objectLabel(o)}</button>
               </li>
             {/each}
           </ul>
@@ -274,6 +304,21 @@
         {#if visibleNotices(objects[p.id]).length}
           <p class="mb-2 border-l border-line pl-3 px-1.5 py-1 italic text-muted">{t('sidebar.moreKeys')}</p>
         {/if}
+        {#if activeObject?.id === p.id && sqlEngine(p.engine)}
+          <div role="group" aria-label={t('transfer.objectActions', { name: activeObject.object.name })}
+            class="mb-2 flex flex-wrap gap-1 border-l border-line pl-2">
+            {#if activeObject.object.kind === 'table'}
+              <button type="button" class="btn text-xs" disabled={busy !== ''}
+                onclick={() => (importData = { profile: p, path: null, target: activeObject!.object })}>
+                {t('transfer.importNamed', { name: activeObject.object.name })}
+              </button>
+            {/if}
+            <button type="button" class="btn text-xs" disabled={busy !== ''}
+              onclick={() => (exportData = { profile: p, object: activeObject!.object })}>
+              {t('transfer.exportNamed', { name: activeObject.object.name })}
+            </button>
+          </div>
+        {/if}
       {/if}
     {:else}
       <EmptyState text={t('sidebar.empty')} class="px-1 py-2" />
@@ -284,4 +329,15 @@
 {#if editing}
   <ConnectionDialog profile={editing} onclose={() => (editing = null)}
     onsaved={() => { editing = null; reload(); }} />
+{/if}
+
+{#if importData}
+  <ImportDataDialog profile={importData.profile} target={importData.target} path={importData.path}
+    tables={(objects[importData.profile.id] ?? []).filter((object) => object.kind === 'table')}
+    onclose={() => (importData = null)} />
+{/if}
+
+{#if exportData}
+  <ExportDataDialog profile={exportData.profile} object={exportData.object}
+    onclose={() => (exportData = null)} />
 {/if}

@@ -60,6 +60,29 @@ export interface ColumnMeta {
   kind: CellKind;
 }
 
+export interface TableColumn extends ColumnMeta {
+  nullable: boolean;
+  defaultValue?: string | null;
+}
+
+export interface ImportRowError {
+  row: number;
+  column: string | null;
+  value: string | null;
+  message: string;
+}
+
+export interface ImportOutcome {
+  inserted: number;
+  errors: ImportRowError[];
+}
+
+export interface ExportPayload {
+  format: string;
+  contents: string;
+  rowCount: number;
+}
+
 export type QueryResult =
   | { type: 'table'; columns: ColumnMeta[]; rows: Cell[][]; affected: number; hasMore: boolean }
   | { type: 'documents'; documents: unknown[]; hasMore: boolean };

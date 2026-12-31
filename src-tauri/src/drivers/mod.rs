@@ -12,8 +12,9 @@ use serde::Serialize;
 use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
-    query::QueryResult,
+    query::{Cell, ColumnMeta, QueryResult},
     ssh::Tunnel,
+    transfer::{self, ExportPayload, ImportFailure, ImportOutcome, ImportRowError, TableColumn},
 };
 
 #[derive(Serialize)]
@@ -25,6 +26,7 @@ pub struct DbObject {
 
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
+    fn engine(&self) -> Engine;
     async fn ping(&self) -> Result<()>;
     async fn list_objects(&self) -> Result<Vec<DbObject>>;
     async fn execute_query(
@@ -40,6 +42,123 @@ pub trait DatabaseDriver: Send + Sync {
         Err(AppError::Invalid(
             "Este motor no importa archivos .sql.".into(),
         ))
+    }
+    async fn describe_table(&self, _schema: &str, _name: &str) -> Result<Vec<TableColumn>> {
+        Err(AppError::Invalid(
+            "Este motor no describe tablas SQL.".into(),
+        ))
+    }
+    async fn table_ddl(&self, _schema: &str, _name: &str) -> Result<String> {
+        Err(AppError::Invalid(
+            "Este motor no genera definiciones SQL.".into(),
+        ))
+    }
+    /// Lee todas las filas de una tabla SQL con sus tipos.
+    async fn table_data(
+        &self,
+        schema: &str,
+        name: &str,
+    ) -> Result<(Vec<ColumnMeta>, Vec<Vec<Cell>>)> {
+        if !transfer::is_sql_engine(self.engine()) {
+            return Err(AppError::Invalid(
+                "Este motor no exporta tablas SQL.".into(),
+            ));
+        }
+        let table_ref = transfer::sql_table_ref(schema, name, transfer::dialect(self.engine()));
+        let result = self
+            .execute_query(&format!("SELECT * FROM {table_ref}"), 0, usize::MAX)
+            .await?;
+        match result {
+            QueryResult::Table { columns, rows, .. } => Ok((columns, rows)),
+            _ => Err(AppError::Invalid(
+                "La tabla no devolvió un resultado tabular.".into(),
+            )),
+        }
+    }
+    /// Exporta una tabla o vista a CSV, JSON, INSERT o volcado SQL.
+    async fn export_table(&self, schema: &str, name: &str, format: &str) -> Result<ExportPayload> {
+        if !transfer::is_sql_engine(self.engine()) {
+            return Err(AppError::Invalid(
+                "Este motor no exporta tablas SQL.".into(),
+            ));
+        }
+        let format = transfer::export_format(format)?;
+        let (columns, rows) = self.table_data(schema, name).await?;
+        let dialect = transfer::dialect(self.engine());
+        let contents = match format {
+            "csv" => transfer::format_csv(&columns, &rows),
+            "json" => transfer::format_json(&columns, &rows),
+            "sql" => transfer::format_sql_inserts(&columns, &rows, schema, name, dialect),
+            "sql-dump" => {
+                let ddl = self.table_ddl(schema, name).await?;
+                transfer::format_sql_dump(&columns, &rows, schema, name, &ddl, dialect)
+            }
+            _ => return Err(AppError::Invalid("Formato no admitido.".into())),
+        };
+        Ok(ExportPayload {
+            format: format.into(),
+            contents,
+            row_count: rows.len(),
+        })
+    }
+    /// Ejecuta las sentencias de una importación en una única transacción.
+    async fn import_statements(
+        &self,
+        _statements: &[String],
+    ) -> std::result::Result<(), ImportFailure> {
+        Err(ImportFailure::Before(AppError::Invalid(
+            "Este motor no importa filas en tablas SQL.".into(),
+        )))
+    }
+    /// Valida e inserta filas en una tabla; todo o nada dentro de una transacción.
+    async fn import_rows(
+        &self,
+        schema: &str,
+        name: &str,
+        columns: Vec<String>,
+        rows: Vec<Vec<Cell>>,
+    ) -> Result<ImportOutcome> {
+        if !transfer::is_sql_engine(self.engine()) {
+            return Err(AppError::Invalid(
+                "Este motor no importa filas en tablas SQL.".into(),
+            ));
+        }
+        let table = self.describe_table(schema, name).await?;
+        let (normalized, errors) = transfer::validate_import(&table, &columns, &rows)?;
+        if !errors.is_empty() {
+            return Ok(ImportOutcome {
+                inserted: 0,
+                errors,
+            });
+        }
+        if normalized.is_empty() {
+            return Ok(ImportOutcome {
+                inserted: 0,
+                errors: Vec::new(),
+            });
+        }
+        let dialect = transfer::dialect(self.engine());
+        let table_ref = transfer::sql_table_ref(schema, name, dialect);
+        let statements = normalized
+            .iter()
+            .map(|row| transfer::insert_statement(&table_ref, &columns, row, dialect))
+            .collect::<Vec<_>>();
+        match self.import_statements(&statements).await {
+            Ok(()) => Ok(ImportOutcome {
+                inserted: statements.len() as u64,
+                errors: Vec::new(),
+            }),
+            Err(ImportFailure::Before(error)) => Err(error),
+            Err(ImportFailure::Statement { index, error }) => Ok(ImportOutcome {
+                inserted: 0,
+                errors: vec![ImportRowError {
+                    row: index + 1,
+                    column: None,
+                    value: None,
+                    message: format!("No se pudo insertar la fila: {}", error.detail()),
+                }],
+            }),
+        }
     }
     async fn disconnect(&self);
 }
@@ -91,6 +210,9 @@ struct Tunneled {
 
 #[async_trait]
 impl DatabaseDriver for Tunneled {
+    fn engine(&self) -> Engine {
+        self.driver.engine()
+    }
     async fn ping(&self) -> Result<()> {
         self.driver.ping().await
     }
@@ -110,6 +232,18 @@ impl DatabaseDriver for Tunneled {
     }
     async fn run_script(&self, script: &str) -> Result<u64> {
         self.driver.run_script(script).await
+    }
+    async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
+        self.driver.describe_table(schema, name).await
+    }
+    async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
+        self.driver.table_ddl(schema, name).await
+    }
+    async fn import_statements(
+        &self,
+        statements: &[String],
+    ) -> std::result::Result<(), ImportFailure> {
+        self.driver.import_statements(statements).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;

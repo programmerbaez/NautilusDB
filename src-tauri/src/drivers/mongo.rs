@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
-    profiles::{ConnectionProfile, SslMode},
+    profiles::{ConnectionProfile, Engine, SslMode},
     query::{safe_numbers, QueryResult},
 };
 
@@ -77,6 +77,10 @@ impl MongoDriver {
 
 #[async_trait]
 impl DatabaseDriver for MongoDriver {
+    fn engine(&self) -> Engine {
+        Engine::Mongodb
+    }
+
     async fn ping(&self) -> Result<()> {
         let name = if self.database.is_empty() {
             "admin"

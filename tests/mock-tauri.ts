@@ -1,8 +1,12 @@
+import type { ImportRowError } from '../src/lib/types/database';
+
 export interface MockOptions {
   delays?: Record<string, number>;
   openPath?: string | null;
   savePath?: string | null;
   totalRows?: number;
+  importFiles?: Record<string, string>;
+  importOutcome?: { inserted: number; errors: ImportRowError[] } | null;
 }
 
 /**
@@ -218,6 +222,88 @@ export function mockTauri(options: MockOptions = {}) {
         return null;
       case 'import_sql':
         return 7;
+      case 'read_import_file': {
+        const path = String(args.path);
+        if (options.importFiles && path in options.importFiles) return options.importFiles[path];
+        throw {
+          code: 'storage',
+          message: 'No se pudo leer el archivo de importación',
+          action: 'Comprueba que el archivo existe y es accesible.',
+          detail: path
+        };
+      }
+      case 'describe_table': {
+        if (args.table === 'customers') {
+          return [
+            { name: 'id', typeName: 'bigint', kind: 'number', nullable: false },
+            { name: 'nombre', typeName: 'text', kind: 'text', nullable: false },
+            { name: 'email', typeName: 'text', kind: 'text', nullable: true },
+            { name: 'activo', typeName: 'boolean', kind: 'bool', nullable: true, defaultValue: 'true' }
+          ];
+        }
+        return [
+          { name: 'id', typeName: 'bigint', kind: 'number', nullable: false },
+          { name: 'cliente', typeName: 'text', kind: 'text', nullable: false },
+          { name: 'estado', typeName: 'text', kind: 'text', nullable: true },
+          { name: 'total', typeName: 'numeric', kind: 'number', nullable: true },
+          { name: 'notas', typeName: 'text', kind: 'text', nullable: true }
+        ];
+      }
+      case 'export_table': {
+        const calls = ((globalThis as any).__exportCalls ??= []) as {
+          id: string;
+          schema: string;
+          table: string;
+          format: string;
+        }[];
+        calls.push({
+          id: String(args.id),
+          schema: String(args.schema),
+          table: String(args.table),
+          format: String(args.format)
+        });
+        const table = String(args.table);
+        const schema = String(args.schema);
+        const rowCount = 2;
+        let contents: string;
+        if (args.format === 'csv') {
+          contents = 'id,cliente,estado,total\n1,Ana,paid,12.5\n2,Luis,,25\n';
+        } else if (args.format === 'json') {
+          contents =
+            '[{"id":1,"cliente":"Ana","estado":"paid","total":12.5},{"id":2,"cliente":"Luis","estado":null,"total":25}]\n';
+        } else if (args.format === 'sql') {
+          contents =
+            `INSERT INTO "${schema}"."${table}" ("id", "cliente", "estado", "total") VALUES (1, 'Ana', 'paid', 12.5);\n` +
+            `INSERT INTO "${schema}"."${table}" ("id", "cliente", "estado", "total") VALUES (2, 'Luis', NULL, 25);\n`;
+        } else if (args.format === 'sql-dump') {
+          contents =
+            `-- NautilusDB: volcado de ${table}\nBEGIN;\n` +
+            `CREATE TABLE "${table}" ("id" bigint PRIMARY KEY, "cliente" text, "estado" text, "total" numeric);\n` +
+            `INSERT INTO "${schema}"."${table}" ("id", "cliente", "estado", "total") VALUES (1, 'Ana', 'paid', 12.5);\n` +
+            `INSERT INTO "${schema}"."${table}" ("id", "cliente", "estado", "total") VALUES (2, 'Luis', NULL, 25);\nCOMMIT;\n`;
+        } else {
+          throw new Error(`Formato de exportación no simulado: ${args.format}`);
+        }
+        return { format: String(args.format), contents, rowCount };
+      }
+      case 'import_rows': {
+        const calls = ((globalThis as any).__importCalls ??= []) as {
+          id: string;
+          schema: string;
+          table: string;
+          columns: string[];
+          rows: unknown[];
+        }[];
+        calls.push({
+          id: String(args.id),
+          schema: String(args.schema),
+          table: String(args.table),
+          columns: args.columns,
+          rows: args.rows
+        });
+        if (options.importOutcome) return options.importOutcome;
+        return { inserted: (args.rows ?? []).length, errors: [] };
+      }
       case 'export_diagnostics':
         return args.path ?? options.savePath ?? '/tmp/nautilus-diagnostico.json';
       case 'save_export_file': {
@@ -235,13 +321,17 @@ export function mockTauri(options: MockOptions = {}) {
         return options.openPath ?? null;
       case 'plugin:dialog|save': {
         const title = String(args.options?.title ?? '');
-        const fallback = /result|resultado/i.test(title)
-          ? '/tmp/nautilus-resultados.json'
-          : /historial|history/i.test(title)
-            ? '/tmp/nautilus-historial.json'
-            : /ajuste|setting/i.test(title)
-              ? '/tmp/nautilus-ajustes.json'
-              : '/tmp/nautilus-diagnostico.json';
+        const defaultPath = String(args.options?.defaultPath ?? '');
+        const name = defaultPath.split(/[\\/]/).pop();
+        const fallback = name
+          ? `/tmp/${name}`
+          : /result|resultado/i.test(title)
+            ? '/tmp/nautilus-resultados.json'
+            : /historial|history/i.test(title)
+              ? '/tmp/nautilus-historial.json'
+              : /ajuste|setting/i.test(title)
+                ? '/tmp/nautilus-ajustes.json'
+                : '/tmp/nautilus-diagnostico.json';
         return options.savePath ?? fallback;
       }
       default:

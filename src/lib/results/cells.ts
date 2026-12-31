@@ -1,4 +1,4 @@
-import type { Cell } from '$lib/types/database';
+import type { Cell } from '../types/database';
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const LOOKUP = new Int16Array(256).fill(-1);
@@ -22,6 +22,28 @@ export function base64ToHex(base64: string): string {
     }
   }
   return hex;
+}
+
+/** Convierte un hexadecimal válido (sin 0x) a base64; devuelve null si no es válido. */
+export function hexToBase64(hex: string): string | null {
+  const clean = hex.trim().toLowerCase();
+  if (clean.length % 2 !== 0 || (clean.length > 0 && !/^[0-9a-f]+$/.test(clean))) return null;
+  let base64 = '';
+  let buffer = 0;
+  let bits = 0;
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 2) bytes.push(parseInt(clean.slice(i, i + 2), 16));
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 6) {
+      bits -= 6;
+      base64 += ALPHABET[(buffer >> bits) & 0x3f];
+    }
+  }
+  if (bits > 0) base64 += ALPHABET[(buffer << (6 - bits)) & 0x3f];
+  while (base64.length % 4 !== 0) base64 += '=';
+  return base64;
 }
 
 export function truncate(text: string, max = 300): string {

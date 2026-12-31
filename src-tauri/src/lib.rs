@@ -8,6 +8,7 @@ pub mod query;
 mod security;
 mod ssh;
 mod state;
+mod transfer;
 mod updater;
 
 use tauri::Manager;
@@ -54,7 +55,11 @@ pub fn run() {
             connections::disconnect,
             queries::import_sql,
             queries::execute_query,
-            queries::default_query
+            queries::default_query,
+            commands::transfer::read_import_file,
+            commands::transfer::describe_table,
+            commands::transfer::export_table,
+            commands::transfer::import_rows
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar NautilusDB");

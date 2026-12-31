@@ -1,5 +1,6 @@
 pub mod connections;
 pub mod queries;
+pub mod transfer;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};

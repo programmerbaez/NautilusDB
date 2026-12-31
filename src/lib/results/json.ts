@@ -114,3 +114,20 @@ export function parseJsonLossless(input: string): unknown {
   if (index !== length) fail();
   return value;
 }
+
+/** Serializa un valor de parseJsonLossless conservando el texto exacto de los números. */
+export function stringifyJsonLossless(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (value instanceof JsonNumber) return value.text;
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null';
+  if (Array.isArray(value)) return `[${value.map(stringifyJsonLossless).join(',')}]`;
+  if (typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object)
+      .map((key) => `${JSON.stringify(key)}:${stringifyJsonLossless(object[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}

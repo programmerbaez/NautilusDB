@@ -11,7 +11,7 @@ use crate::{
     state::AppState,
 };
 
-async fn driver(state: &AppState, id: &str) -> Result<Arc<dyn DatabaseDriver>> {
+pub(crate) async fn driver(state: &AppState, id: &str) -> Result<Arc<dyn DatabaseDriver>> {
     state
         .active
         .lock()

@@ -35,6 +35,11 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Redacción robusta de secretos en consultas (`CREATE/ALTER USER`, `PASSWORD`, `IDENTIFIED BY`, `SET PASSWORD`, `PASSWORD()`, cadenas de conexión, `Bearer`/`Basic`, JWT, tokens de GitHub/GitLab/AWS/Slack/OpenAI/Stripe/Google, claves API en clave/valor o JSON y comandos Redis `AUTH`/`HELLO`/`CONFIG SET`/`ACL SETUSER`), con más de 20 patrones probados.
 - Exportación del historial a JSON (`nautilusdb-history`) con redacción defensiva y botón para borrar todo el historial; el panel **Historial** y **Ajustes → Historial** muestran un aviso de privacidad.
 - Pruebas puras de redacción, saneamiento y exportación del historial, y pruebas Playwright de opt-out, secretos, caducidad, exportación, borrado total y accesibilidad del panel.
+- Exportación de datos de resultados y tablas/vistas a CSV, JSON y SQL (`INSERT`) desde el menú **Exportar datos** y desde el explorador, con volcado SQL completo (estructura y datos) para tablas de SQLite, PostgreSQL y MySQL; los formatos conservan celdas nulas, texto vacío, números exactos, JSON embebido y binarios, con citado de identificadores por motor.
+- Importación de CSV y JSON a tablas existentes con detección de delimitador y cabecera (corregible), vista previa de las primeras filas, mapeo de columnas origen → destino, validación de tipos y nulabilidad en frontend y backend, y resumen de errores por fila descargable en CSV.
+- Inserción de filas importadas en una única transacción (todo o nada): con errores de validación no se ejecuta ninguna sentencia y ante un fallo del motor se revierte todo; se muestran las filas afectadas al completar.
+- Comandos `describe_table`, `export_table`, `import_rows` y `read_import_file` con pruebas Rust de formatos, validación, transacciones y de ida y vuelta (SQL, `INSERT` y volcado) en SQLite.
+- Pruebas puras y Playwright de formatos de exportación, detección/mapeo/validación de importación, diálogos de exportación/importación accesibles, errores por fila y descarga de resúmenes, y de ida y vuelta sin pérdida para CSV, JSON y SQL.
 
 ### Cambiado
 
@@ -52,6 +57,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Los errores de consulta y de importación/exploración dejaron de mostrarse inline y se muestran como toasts descartables; los diálogos modales conservan estados inline para no quedar detrás del top-layer.
 - El editor aplica de inmediato el ajuste de líneas, la tabulación y los números de línea (ocultando los gutters de CodeMirror) sin recargar.
 - Desactivar el historial borra las entradas guardadas y deja de persistir consultas; al cargar o guardar se descartan entradas caducadas o con secretos detectados. Se evaluó migrar el historial a un archivo de configuración o cifrarlo con el llavero y se decidió mantener el almacenamiento local con opt-out, caducidad, filtrado y borrado total.
+- El selector de archivo de **Importar archivo** acepta `.csv` y `.json` además de `.sql` y SQLite; en conexiones SQL abre el diálogo de importación a una tabla y en MongoDB/Redis conserva el aviso de abrir primero una conexión SQL.
 
 ### Documentación
 
@@ -62,6 +68,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `README.md` y la ayuda integrada documentan los resultados tipados, la presentación de binarios/fechas/JSON y la exportación.
 - `README.md` documenta el diálogo de Ajustes, la confirmación de sentencias destructivas, los toasts con copia, **Acerca de**, el tiempo de espera y el historial configurables y las nuevas claves de datos locales.
 - `README.md` documenta el historial privado (opt-out, límite, caducidad, redacción, exportación y borrado), el aviso de privacidad y la evaluación de almacenamiento alternativo.
+- `README.md` y la ayuda integrada documentan la exportación e importación de datos (CSV, JSON, SQL y volcado SQL), formatos, mapeo, validación, transacción todo o nada, límites de 50 MB y 500 000 filas y seguridad de la importación.
+- `CHANGELOG.md` actualizado con la exportación e importación de datos y sus pruebas.
 
 ## [0.1.0] - 2026-12-30
 

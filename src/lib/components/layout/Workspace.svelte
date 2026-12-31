@@ -6,10 +6,21 @@
   import DataGrid from '$lib/components/viewers/DataGrid.svelte';
   import JsonTree from '$lib/components/viewers/JsonTree.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
+  import ExportMenu from '$lib/components/ui/ExportMenu.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { resultToJson } from '$lib/results/export';
   import { saveExportFile } from '$lib/services/tauri-bridge';
+  import {
+    documentsToCsv,
+    documentsToJson,
+    sqlDialect,
+    tableToCsv,
+    tableToJson,
+    tableToSqlInserts,
+    type ExportFormat
+  } from '$lib/transfer/formats';
+  import { safeFileName, saveTransferFile, transferFilterName } from '$lib/transfer/save';
   import { toasts } from '$lib/stores/toast.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
   import DestructiveConfirmDialog from './DestructiveConfirmDialog.svelte';
@@ -21,6 +32,7 @@
   let section: HTMLElement;
   let showHistory = $state(false);
   let exporting = $state(false);
+  let exportingData = $state(false);
   let exportingHistory = $state(false);
   let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
@@ -111,6 +123,88 @@
     }
   }
 
+  function resultTarget(tab: Tab): { schema: string | null; name: string } {
+    const title = tab.title.trim();
+    if (title.includes('.')) {
+      const [schema, ...rest] = title.split('.');
+      const name = rest.join('.');
+      if (schema && name) return { schema, name };
+    }
+    const match =
+      /\bfrom\s+((?:"[^"]+"|`[^`]+`|[a-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|`[^`]+`|[a-z_][\w$]*))?)/i.exec(
+        tab.text
+      );
+    if (match) {
+      const parts = match[1]
+        .split('.')
+        .map((part) => part.trim().replace(/^["`]|["`]$/g, ''));
+      if (parts.length === 2 && parts[0] && parts[1]) return { schema: parts[0], name: parts[1] };
+      if (parts.length === 1 && parts[0]) return { schema: null, name: parts[0] };
+    }
+    return { schema: null, name: 'resultados' };
+  }
+
+  const exportItems = $derived.by(() => {
+    const result = tab.result;
+    const sqlEnabled =
+      result?.type === 'table' && !!tab.profile.engine && isSqlEngine(tab.profile.engine);
+    return [
+      { format: 'csv' as ExportFormat, label: t('transfer.formatCsv') },
+      { format: 'json' as ExportFormat, label: t('transfer.formatJson') },
+      { format: 'sql' as ExportFormat, label: t('transfer.formatSql'), disabled: !sqlEnabled }
+    ];
+  });
+
+  async function exportData(format: ExportFormat) {
+    const result = tab.result;
+    if (!result || exportingData || format === 'sql-dump') return;
+    exportingData = true;
+    toasts.dismissKind('error');
+    try {
+      let contents: string;
+      let base: string;
+      if (result.type === 'table') {
+        if (format === 'sql') {
+          const target = resultTarget(tab);
+          contents = tableToSqlInserts(
+            result.columns,
+            result.rows,
+            target.name,
+            sqlDialect(tab.profile.engine),
+            target.schema
+          );
+          base = target.name;
+        } else {
+          contents =
+            format === 'csv'
+              ? tableToCsv(result.columns, result.rows)
+              : tableToJson(result.columns, result.rows);
+          base = resultTarget(tab).name;
+        }
+      } else {
+        if (format === 'sql') return;
+        contents =
+          format === 'csv'
+            ? documentsToCsv(result.documents)
+            : documentsToJson(result.documents);
+        base = 'documentos';
+      }
+      const extension = format === 'sql' ? 'sql' : format;
+      const path = await saveTransferFile({
+        title: t('workspace.exportDataDialogTitle'),
+        filterName: transferFilterName(format),
+        defaultName: `nautilus-${safeFileName(base)}.${extension}`,
+        contents,
+        format
+      });
+      if (path) toasts.success('transfer.exported', { path });
+    } catch (error) {
+      toasts.errorText(errorMessage(error));
+    } finally {
+      exportingData = false;
+    }
+  }
+
   function drag(event: PointerEvent) {
     if (!event.buttons) return;
     const box = section.getBoundingClientRect();
@@ -160,6 +254,9 @@
         title={t('workspace.exportTitle')} onclick={exportResult}>
         {exporting ? t('workspace.exporting') : t('workspace.export')}
       </button>
+      <ExportMenu items={exportItems} disabled={tab.busy || exportingData || !tab.result}
+        label={exportingData ? t('workspace.exporting') : t('workspace.exportData')}
+        title={t('workspace.exportDataTitle')} onselect={(format) => void exportData(format)} />
       <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
       <button type="button" class="btn" disabled={tab.busy || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
       <button type="button" class="btn" disabled={tab.busy || !tab.result?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>

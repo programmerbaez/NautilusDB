@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
-    profiles::{ConnectionProfile, SslMode},
+    profiles::{ConnectionProfile, Engine, SslMode},
     query::{base64_encode, safe_numbers, QueryResult},
 };
 
@@ -130,6 +130,10 @@ impl RedisDriver {
 
 #[async_trait]
 impl DatabaseDriver for RedisDriver {
+    fn engine(&self) -> Engine {
+        Engine::Redis
+    }
+
     async fn ping(&self) -> Result<()> {
         redis::cmd("PING")
             .query_async::<()>(&mut self.connection.clone())

@@ -8,11 +8,12 @@ use sqlx::{
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
-    profiles::ConnectionProfile,
+    profiles::{ConnectionProfile, Engine},
     query::{
         iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
         QueryResult,
     },
+    transfer::{self, ImportFailure, TableColumn},
 };
 
 fn sqlite_kind(type_name: &str) -> CellKind {
@@ -248,6 +249,78 @@ impl DatabaseDriver for SqliteDriver {
         // Si el script dejó una transacción abierta se descarta; sin ella, falla sin efectos.
         let _ = (&mut *connection).execute(sqlx::raw_sql("ROLLBACK")).await;
         Ok(outcome?.rows_affected())
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::Sqlite
+    }
+
+    async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
+        let _ = schema;
+        let sql = format!(
+            "PRAGMA table_info({})",
+            transfer::quote_identifier(name, transfer::Dialect::Sqlite)
+        );
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|row| {
+                let name: String = row.try_get(1)?;
+                let type_name: String = row.try_get(2)?;
+                let not_null: i64 = row.try_get(3)?;
+                let default_value: Option<String> = row.try_get(4)?;
+                Ok(TableColumn {
+                    kind: sqlite_kind(&type_name),
+                    name,
+                    type_name,
+                    nullable: not_null == 0,
+                    default_value,
+                })
+            })
+            .collect()
+    }
+
+    async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
+        let _ = schema;
+        let row = sqlx::query(
+            "SELECT sql FROM sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        )
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => {
+                let sql: Option<String> = row.try_get(0)?;
+                sql.filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+                    AppError::Invalid(format!("No se encontró la definición SQL de \"{name}\"."))
+                })
+            }
+            None => Err(AppError::Invalid(format!(
+                "No se encontró la definición SQL de \"{name}\"."
+            ))),
+        }
+    }
+
+    async fn import_statements(
+        &self,
+        statements: &[String],
+    ) -> std::result::Result<(), ImportFailure> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+                let _ = tx.rollback().await;
+                return Err(ImportFailure::Statement {
+                    index,
+                    error: error.into(),
+                });
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))
     }
 
     async fn disconnect(&self) {
@@ -509,5 +582,273 @@ mod tests {
         assert_eq!(row[5], Cell::json(r#"{"n":9007199254740993}"#));
         driver.disconnect().await;
         let _ = std::fs::remove_file(path);
+    }
+
+    async fn transfer_table() -> (SqliteDriver, PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "nautilusdb-transfer-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE typed (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, \
+                 activo BOOLEAN, creado DATETIME, meta JSON, payload BLOB);",
+            )
+            .await
+            .unwrap();
+        driver
+            .execute_query(
+                "INSERT INTO typed VALUES (1, 'Ana \"la jefa\", línea 1\nlínea 2', 1, \
+                 '2026-12-30 12:34:56', '{\"n\":9007199254740993}', X'FF00FE');",
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+        driver
+            .execute_query(
+                "INSERT INTO typed VALUES (2, '', 0, NULL, NULL, NULL);",
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+        (driver, path)
+    }
+
+    async fn typed_rows(driver: &SqliteDriver) -> Vec<Vec<Cell>> {
+        let QueryResult::Table { rows, .. } = driver
+            .execute_query("SELECT * FROM typed ORDER BY id", 0, 100)
+            .await
+            .unwrap()
+        else {
+            panic!("se esperaba una tabla");
+        };
+        rows
+    }
+
+    #[tokio::test]
+    async fn describe_table_expone_tipos_nulabilidad_y_valores_por_defecto() {
+        let path = std::env::temp_dir().join(format!(
+            "nautilusdb-describe-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, \
+                 activo BOOLEAN DEFAULT 1, creado DATETIME, payload BLOB);",
+            )
+            .await
+            .unwrap();
+        let columns = driver.describe_table("main", "items").await.unwrap();
+        let names: Vec<_> = columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["id", "nombre", "activo", "creado", "payload"]);
+        let kinds: Vec<_> = columns.iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                CellKind::Number,
+                CellKind::Text,
+                CellKind::Bool,
+                CellKind::Date,
+                CellKind::Binary,
+            ]
+        );
+        assert!(!columns[1].nullable);
+        assert_eq!(columns[2].default_value.as_deref(), Some("1"));
+        assert_eq!(
+            driver.table_ddl("main", "items").await.unwrap(),
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, \
+             activo BOOLEAN DEFAULT 1, creado DATETIME, payload BLOB)"
+        );
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn exporta_csv_json_insert_y_volcado_en_sqlite() {
+        let (driver, path) = transfer_table().await;
+
+        let csv = driver.export_table("main", "typed", "csv").await.unwrap();
+        assert_eq!(csv.row_count, 2);
+        assert_eq!(
+            csv.contents,
+            "id,nombre,activo,creado,meta,payload\n\
+             1,\"Ana \"\"la jefa\"\", línea 1\nlínea 2\",true,2026-12-30T12:34:56,\
+             \"{\"\"n\"\":9007199254740993}\",0xff00fe\n\
+             2,\"\",false,,,\n"
+        );
+
+        let json = driver.export_table("main", "typed", "json").await.unwrap();
+        assert_eq!(json.row_count, 2);
+        assert!(json.contents.starts_with("[\n"));
+        assert!(json
+            .contents
+            .contains("\"id\": 1, \"nombre\": \"Ana \\\"la jefa\\\", línea 1\\nlínea 2\""));
+        assert!(json.contents.contains("\"activo\": true"));
+        assert!(json.contents.contains("\"meta\": {\"n\":9007199254740993}"));
+        assert!(json
+            .contents
+            .contains("\"payload\": {\"$binary\":{\"base64\":\"/wD+\",\"length\":3}}"));
+        assert!(json.contents.contains(
+            "    { \"id\": 2, \"nombre\": \"\", \"activo\": false, \"creado\": null, \"meta\": null, \"payload\": null }"
+        ));
+        let parsed: serde_json::Value = serde_json::from_str(&json.contents).unwrap();
+        assert!(parsed.is_array());
+
+        let sql = driver.export_table("main", "typed", "sql").await.unwrap();
+        assert_eq!(sql.row_count, 2);
+        assert!(sql.contents.contains(
+            "INSERT INTO \"typed\" (\"id\", \"nombre\", \"activo\", \"creado\", \"meta\", \"payload\") VALUES (1, 'Ana \"la jefa\", línea 1\nlínea 2', TRUE, '2026-12-30T12:34:56', '{\"n\":9007199254740993}', X'ff00fe');"
+        ));
+        assert!(sql
+            .contents
+            .contains("VALUES (2, '', FALSE, NULL, NULL, NULL);"));
+
+        let dump = driver
+            .export_table("main", "typed", "sql-dump")
+            .await
+            .unwrap();
+        assert_eq!(dump.row_count, 2);
+        assert!(dump
+            .contents
+            .starts_with("-- NautilusDB: volcado de typed\nBEGIN;\n"));
+        assert!(dump.contents.contains("CREATE TABLE typed ("));
+        assert!(dump.contents.ends_with("COMMIT;\n"));
+        assert_eq!(dump.contents.matches("INSERT INTO \"typed\"").count(), 2);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn ida_y_vuelta_sql_e_insert_y_volcado_en_sqlite() {
+        let (driver, path) = transfer_table().await;
+        let original = typed_rows(&driver).await;
+        assert_eq!(original.len(), 2);
+
+        let sql = driver.export_table("main", "typed", "sql").await.unwrap();
+        driver.run_script("DELETE FROM typed;").await.unwrap();
+        assert!(typed_rows(&driver).await.is_empty());
+        driver.run_script(&sql.contents).await.unwrap();
+        assert_eq!(typed_rows(&driver).await, original);
+
+        let dump = driver
+            .export_table("main", "typed", "sql-dump")
+            .await
+            .unwrap();
+        driver.run_script("DROP TABLE typed;").await.unwrap();
+        driver.run_script(&dump.contents).await.unwrap();
+        assert_eq!(typed_rows(&driver).await, original);
+        let columns = driver.describe_table("main", "typed").await.unwrap();
+        assert!(!columns[1].nullable);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn importacion_es_todo_o_nada_ante_error_de_validacion_o_de_base() {
+        let path =
+            std::env::temp_dir().join(format!("nautilusdb-import-{}.sqlite", uuid::Uuid::new_v4()));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, \
+                 CHECK (nombre <> 'prohibido'));",
+            )
+            .await
+            .unwrap();
+        let columns = vec!["id".to_string(), "nombre".to_string()];
+
+        let invalid_number = driver
+            .import_rows(
+                "main",
+                "items",
+                columns.clone(),
+                vec![
+                    vec![Cell::number("1"), Cell::text("válida")],
+                    vec![Cell::number("dos"), Cell::text("mala")],
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_number.inserted, 0);
+        assert_eq!(invalid_number.errors.len(), 1);
+        assert_eq!(invalid_number.errors[0].row, 2);
+        assert_eq!(invalid_number.errors[0].column.as_deref(), Some("id"));
+        assert!(typed_count(&driver, "items").await == 0);
+
+        let db_error = driver
+            .import_rows(
+                "main",
+                "items",
+                columns.clone(),
+                vec![
+                    vec![Cell::number("1"), Cell::text("válida")],
+                    vec![Cell::number("2"), Cell::text("prohibido")],
+                    vec![Cell::number("3"), Cell::text("otra válida")],
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(db_error.inserted, 0);
+        assert_eq!(db_error.errors.len(), 1);
+        assert_eq!(db_error.errors[0].row, 2);
+        assert!(db_error.errors[0]
+            .message
+            .contains("No se pudo insertar la fila"));
+        assert!(typed_count(&driver, "items").await == 0);
+
+        let duplicate = driver
+            .import_rows(
+                "main",
+                "items",
+                columns.clone(),
+                vec![
+                    vec![Cell::number("1"), Cell::text("primera")],
+                    vec![Cell::number("1"), Cell::text("duplicada")],
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(duplicate.inserted, 0);
+        assert_eq!(duplicate.errors[0].row, 2);
+        assert!(typed_count(&driver, "items").await == 0);
+
+        let ok = driver
+            .import_rows(
+                "main",
+                "items",
+                columns,
+                vec![
+                    vec![Cell::number("1"), Cell::text("uno")],
+                    vec![Cell::number("2"), Cell::text("dos")],
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.inserted, 2);
+        assert!(ok.errors.is_empty());
+        assert_eq!(typed_count(&driver, "items").await, 2);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    async fn typed_count(driver: &SqliteDriver, table: &str) -> i64 {
+        let QueryResult::Table { rows, .. } = driver
+            .execute_query(&format!("SELECT COUNT(*) FROM {table}"), 0, 100)
+            .await
+            .unwrap()
+        else {
+            panic!("se esperaba una tabla");
+        };
+        number_i64(&rows[0][0])
     }
 }

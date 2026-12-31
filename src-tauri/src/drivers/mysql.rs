@@ -10,11 +10,12 @@ use sqlx::{
 use super::{DatabaseDriver, DbObject};
 use crate::{
     error::{AppError, Result},
-    profiles::{ConnectionProfile, SslMode},
+    profiles::{ConnectionProfile, Engine, SslMode},
     query::{
         iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
         QueryResult,
     },
+    transfer::{self, ImportFailure, TableColumn},
 };
 
 fn mysql_base_type(type_name: &str) -> &str {
@@ -232,6 +233,74 @@ impl DatabaseDriver for MySqlDriver {
             .execute(sqlx::raw_sql("ROLLBACK"))
             .await?;
         Ok(outcome?.rows_affected())
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::Mariadb
+    }
+
+    async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
+        let rows = sqlx::query(
+            "SELECT CAST(column_name AS CHAR), CAST(column_type AS CHAR), \
+             CAST(is_nullable AS CHAR), CAST(column_default AS CHAR) \
+             FROM information_schema.columns \
+             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? \
+             ORDER BY ordinal_position",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let name: String = row.try_get(0)?;
+                let type_name: String = row.try_get(1)?;
+                let nullable: String = row.try_get(2)?;
+                let default_value: Option<String> = row.try_get(3)?;
+                Ok(TableColumn {
+                    kind: mysql_kind(&type_name),
+                    name,
+                    type_name,
+                    nullable: nullable.eq_ignore_ascii_case("YES"),
+                    default_value,
+                })
+            })
+            .collect()
+    }
+
+    async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
+        let table_ref = transfer::sql_table_ref(schema, name, transfer::Dialect::Mysql);
+        let row = sqlx::query(&format!("SHOW CREATE TABLE {table_ref}"))
+            .fetch_optional(&self.pool)
+            .await?;
+        let row = row.ok_or_else(|| {
+            AppError::Invalid(format!("No se encontró la definición de \"{name}\"."))
+        })?;
+        let raw: Vec<u8> = row.try_get_unchecked(1)?;
+        Ok(String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    async fn import_statements(
+        &self,
+        statements: &[String],
+    ) -> std::result::Result<(), ImportFailure> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))?;
+        for (index, statement) in statements.iter().enumerate() {
+            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+                let _ = tx.rollback().await;
+                return Err(ImportFailure::Statement {
+                    index,
+                    error: error.into(),
+                });
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|error| ImportFailure::Before(error.into()))
     }
 
     async fn disconnect(&self) {

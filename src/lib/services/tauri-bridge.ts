@@ -1,5 +1,15 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { AppInfo, ConnectionProfile, DbObject, QueryResult, UpdateInfo } from '$lib/types/database';
+import type {
+  AppInfo,
+  Cell,
+  ConnectionProfile,
+  DbObject,
+  ExportPayload,
+  ImportOutcome,
+  QueryResult,
+  TableColumn,
+  UpdateInfo
+} from '$lib/types/database';
 
 /** Devuelve null cuando la interfaz corre en un navegador (npm run dev). */
 export async function getAppInfo(): Promise<AppInfo | null> {
@@ -32,6 +42,22 @@ export const executeQuery = (
 export const defaultQuery = (id: string, schema: string, name: string) =>
   invoke<string>('default_query', { id, schema, name });
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });
+export const readImportFile = (path: string) => invoke<string>('read_import_file', { path });
+export const describeTable = (id: string, schema: string, table: string) =>
+  invoke<TableColumn[]>('describe_table', { id, schema, table });
+export const exportTable = (
+  id: string,
+  schema: string,
+  table: string,
+  format: 'csv' | 'json' | 'sql' | 'sql-dump'
+) => invoke<ExportPayload>('export_table', { id, schema, table, format });
+export const importRows = (
+  id: string,
+  schema: string,
+  table: string,
+  columns: string[],
+  rows: Cell[][]
+) => invoke<ImportOutcome>('import_rows', { id, schema, table, columns, rows });
 export const exportDiagnostics = (path: string | null) =>
   invoke<string>('export_diagnostics', { path });
 export const saveExportFile = (path: string, contents: string) =>
