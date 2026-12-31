@@ -1,8 +1,12 @@
+use std::time::Instant;
+
 use tauri::{AppHandle, State};
 
 use crate::{
+    diagnostics,
     drivers::{self, DbObject},
     error::{AppError, Result},
+    log_event,
     profiles::{self, ConnectionProfile, Engine, SslMode},
     security,
     state::AppState,
@@ -48,16 +52,30 @@ fn resolve(given: Option<String>, id: &str, key: &str) -> Result<Option<String>>
     }
 }
 
-async fn close(state: &AppState, id: &str) {
+async fn close(state: &AppState, id: &str) -> bool {
     let driver = state.active.lock().await.remove(id);
     if let Some(driver) = driver {
         driver.disconnect().await;
+        return true;
     }
+    false
+}
+
+fn profile_by_id(app: &AppHandle, id: &str) -> Option<ConnectionProfile> {
+    profiles::load(app).ok()?.into_iter().find(|p| p.id == id)
+}
+
+fn closed_event(event: &str, profile: &ConnectionProfile, ok: bool) {
+    diagnostics::connection_event(event, profile, 0, ok, None);
 }
 
 #[tauri::command]
 pub async fn list_profiles(app: AppHandle) -> Result<Vec<ConnectionProfile>> {
-    profiles::load(&app)
+    let result = profiles::load(&app);
+    if let Err(error) = &result {
+        diagnostics::record_error("list_profiles", error);
+    }
+    result
 }
 
 /// `password`: None conserva la guardada; cadena vacía la elimina.
@@ -69,39 +87,67 @@ pub async fn save_profile(
     password: Option<String>,
     ssh_secret: Option<String>,
 ) -> Result<ConnectionProfile> {
-    validate(&profile)?;
-    let _guard = state.profiles.lock().await;
-    let mut all = profiles::load(&app)?;
-    if profile.id.is_empty() {
-        profile.id = uuid::Uuid::new_v4().to_string();
+    let result: Result<ConnectionProfile> = async {
+        validate(&profile)?;
+        let _guard = state.profiles.lock().await;
+        let mut all = profiles::load(&app)?;
+        if profile.id.is_empty() {
+            profile.id = uuid::Uuid::new_v4().to_string();
+        }
+        if let Some(password) = password {
+            security::set(&profile.id, &password)?;
+        }
+        if profile.ssh.is_none() {
+            security::set(&ssh_key(&profile.id), "")?;
+        } else if let Some(secret) = ssh_secret {
+            security::set(&ssh_key(&profile.id), &secret)?;
+        }
+        match all.iter_mut().find(|p| p.id == profile.id) {
+            Some(existing) => *existing = profile.clone(),
+            None => all.push(profile.clone()),
+        }
+        profiles::store(&app, &all)?;
+        if close(&state, &profile.id).await {
+            closed_event("connection_closed", &profile, true);
+        }
+        Ok(profile.clone())
     }
-    if let Some(password) = password {
-        security::set(&profile.id, &password)?;
+    .await;
+    match &result {
+        Ok(saved) => log_event!(
+            log::Level::Info,
+            "profile_saved",
+            "profile_id" => saved.id,
+            "engine" => saved.engine,
+        ),
+        Err(error) => diagnostics::record_error("save_profile", error),
     }
-    if profile.ssh.is_none() {
-        security::set(&ssh_key(&profile.id), "")?;
-    } else if let Some(secret) = ssh_secret {
-        security::set(&ssh_key(&profile.id), &secret)?;
-    }
-    match all.iter_mut().find(|p| p.id == profile.id) {
-        Some(existing) => *existing = profile.clone(),
-        None => all.push(profile.clone()),
-    }
-    profiles::store(&app, &all)?;
-    close(&state, &profile.id).await;
-    Ok(profile)
+    result
 }
 
 #[tauri::command]
 pub async fn delete_profile(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
-    let _guard = state.profiles.lock().await;
-    let mut all = profiles::load(&app)?;
-    all.retain(|p| p.id != id);
-    security::set(&id, "")?;
-    security::set(&ssh_key(&id), "")?;
-    profiles::store(&app, &all)?;
-    close(&state, &id).await;
-    Ok(())
+    let result: Result<()> = async {
+        let _guard = state.profiles.lock().await;
+        let mut all = profiles::load(&app)?;
+        let existing = all.iter().find(|p| p.id == id).cloned();
+        all.retain(|p| p.id != id);
+        security::set(&id, "")?;
+        security::set(&ssh_key(&id), "")?;
+        profiles::store(&app, &all)?;
+        if close(&state, &id).await {
+            if let Some(profile) = existing {
+                closed_event("connection_closed", &profile, true);
+            }
+        }
+        Ok(())
+    }
+    .await;
+    match &result {
+        Ok(()) => log_event!(log::Level::Info, "profile_deleted", "profile_id" => id),
+        Err(error) => diagnostics::record_error("delete_profile", error),
+    }
+    result
 }
 
 #[tauri::command]
@@ -110,12 +156,25 @@ pub async fn test_connection(
     password: Option<String>,
     ssh_secret: Option<String>,
 ) -> Result<()> {
-    validate(&profile)?;
-    let password = resolve(password, &profile.id, &profile.id)?;
-    let ssh_secret = resolve(ssh_secret, &profile.id, &ssh_key(&profile.id))?;
-    let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
-    let result = driver.ping().await;
-    driver.disconnect().await;
+    let started = Instant::now();
+    let result: Result<()> = async {
+        validate(&profile)?;
+        let password = resolve(password, &profile.id, &profile.id)?;
+        let ssh_secret = resolve(ssh_secret, &profile.id, &ssh_key(&profile.id))?;
+        let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
+        let result = driver.ping().await;
+        driver.disconnect().await;
+        result
+    }
+    .await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(()) => diagnostics::connection_event("connection_tested", &profile, elapsed, true, None),
+        Err(error) => {
+            diagnostics::connection_event("connection_test_failed", &profile, elapsed, false, Some(error.code().as_str()));
+            diagnostics::record_error("test_connection", error);
+        }
+    }
     result
 }
 
@@ -125,21 +184,43 @@ pub async fn connect(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<DbObject>> {
-    let profile = profiles::load(&app)?
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::Invalid("El perfil ya no existe.".into()))?;
-    close(&state, &id).await;
-    let password = security::get(&id)?;
-    let ssh_secret = security::get(&ssh_key(&id))?;
-    let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
-    let objects = driver.list_objects().await?;
-    state.active.lock().await.insert(id, driver);
-    Ok(objects)
+    let started = Instant::now();
+    let Some(profile) = profile_by_id(&app, &id) else {
+        let error = AppError::Invalid("El perfil ya no existe.".into());
+        diagnostics::record_error("connect", &error);
+        return Err(error);
+    };
+    if close(&state, &id).await {
+        closed_event("connection_closed", &profile, true);
+    }
+    let result: Result<Vec<DbObject>> = async {
+        let password = security::get(&id)?;
+        let ssh_secret = security::get(&ssh_key(&id))?;
+        let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
+        let objects = driver.list_objects().await?;
+        state.active.lock().await.insert(id.clone(), driver);
+        Ok(objects)
+    }
+    .await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(_) => diagnostics::connection_event("connection_opened", &profile, elapsed, true, None),
+        Err(error) => {
+            diagnostics::connection_event("connection_failed", &profile, elapsed, false, Some(error.code().as_str()));
+            diagnostics::record_error("connect", error);
+        }
+    }
+    result
 }
 
 #[tauri::command]
-pub async fn disconnect(state: State<'_, AppState>, id: String) -> Result<()> {
-    close(&state, &id).await;
+pub async fn disconnect(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    let profile = profile_by_id(&app, &id);
+    if close(&state, &id).await {
+        match &profile {
+            Some(profile) => closed_event("connection_closed", profile, true),
+            None => log_event!(log::Level::Info, "connection_closed", "profile_id" => id),
+        }
+    }
     Ok(())
 }

@@ -66,7 +66,7 @@ impl Tunnel {
             client::connect(Arc::new(config), (ssh.host.as_str(), ssh.port), check),
         )
         .await
-        .map_err(|_| failed("tiempo de conexión agotado"))?
+        .map_err(|_| AppError::Timeout("La conexión SSH superó los 10 segundos de espera.".into()))?
         .map_err(|e| {
             failed(format!(
                 "{e}. Si el servidor es nuevo, conéctate antes una vez con: ssh -p {} {}@{}",
@@ -95,7 +95,9 @@ impl Tunnel {
                 .map_err(failed)?
         };
         if !auth.success() {
-            return Err(failed("autenticación rechazada"));
+            return Err(failed(
+                "el servidor rechazó la autenticación: revisa el usuario y la clave o contraseña SSH",
+            ));
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;

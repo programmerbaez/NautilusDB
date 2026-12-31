@@ -3203,8 +3203,10 @@ dependencies = [
  "async-trait",
  "futures-util",
  "keyring",
+ "log",
  "mongodb",
  "redis",
+ "regex",
  "russh",
  "rustls",
  "serde",
@@ -3213,7 +3215,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
- "thiserror 2.0.27",
  "tokio",
  "uuid",
 ]

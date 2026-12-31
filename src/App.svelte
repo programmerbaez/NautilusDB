@@ -5,6 +5,7 @@
   import TabBar from '$lib/components/layout/TabBar.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
   import Select from '$lib/components/ui/Select.svelte';
+  import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
   import { getAppInfo } from '$lib/services/tauri-bridge';
   import { theme, type ThemePreference } from '$lib/stores/theme.svelte';
   import logo from './lib/logo.png';
@@ -16,6 +17,7 @@
   ];
   const info = getAppInfo();
   const isMac = navigator.userAgent.includes('Mac');
+  let showAbout = $state(false);
 
   function shortcuts(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
@@ -39,6 +41,7 @@
     <div class="flex items-center gap-2">
     <button class="btn py-0.5" title="Cambiar tamaño de letra del editor" onclick={() => workbench.cycleFont()}>Aa {workbench.fontSize}</button>
     <Select label="Tema" value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
+    <button class="btn py-0.5" onclick={() => (showAbout = true)}>Acerca de</button>
     </div>
   </header>
 
@@ -66,3 +69,7 @@
     {/await}
   </footer>
 </div>
+
+{#if showAbout}
+  <AboutDialog onclose={() => (showAbout = false)} />
+{/if}

@@ -1,10 +1,12 @@
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration, time::Instant};
 
 use tauri::State;
 
 use crate::{
+    diagnostics,
     drivers::DatabaseDriver,
     error::{AppError, Result},
+    log_event,
     query::QueryResult,
     state::AppState,
 };
@@ -26,10 +28,46 @@ pub async fn execute_query(
     query: String,
     page: usize,
 ) -> Result<QueryResult> {
-    let driver = driver(&state, &id).await?;
-    tokio::time::timeout(Duration::from_secs(60), driver.execute_query(&query, page))
-        .await
-        .map_err(|_| AppError::Driver("La consulta superó los 60 segundos.".into()))?
+    let started = Instant::now();
+    let result: Result<QueryResult> = async {
+        let driver = driver(&state, &id).await?;
+        tokio::time::timeout(Duration::from_secs(60), driver.execute_query(&query, page))
+            .await
+            .map_err(|_| AppError::Timeout("La consulta superó los 60 segundos.".into()))?
+    }
+    .await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(QueryResult::Table { rows, affected, .. }) => log_event!(
+            log::Level::Info,
+            "query_executed",
+            "profile_id" => id,
+            "duration_ms" => duration_ms,
+            "ok" => true,
+            "rows" => rows.len(),
+            "affected" => affected,
+        ),
+        Ok(QueryResult::Documents { documents, .. }) => log_event!(
+            log::Level::Info,
+            "query_executed",
+            "profile_id" => id,
+            "duration_ms" => duration_ms,
+            "ok" => true,
+            "documents" => documents.len(),
+        ),
+        Err(error) => {
+            log_event!(
+                log::Level::Warn,
+                "query_failed",
+                "profile_id" => id,
+                "duration_ms" => duration_ms,
+                "ok" => false,
+                "code" => error.code().as_str(),
+            );
+            diagnostics::record_error("execute_query", error);
+        }
+    }
+    result
 }
 
 #[tauri::command]
@@ -39,18 +77,73 @@ pub async fn default_query(
     schema: String,
     name: String,
 ) -> Result<String> {
-    driver(&state, &id).await?.default_query(&schema, &name).await
+    let started = Instant::now();
+    let result: Result<String> = async {
+        driver(&state, &id)
+            .await?
+            .default_query(&schema, &name)
+            .await
+    }
+    .await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(_) => log_event!(
+            log::Level::Info,
+            "default_query",
+            "profile_id" => id,
+            "duration_ms" => duration_ms,
+            "ok" => true,
+        ),
+        Err(error) => {
+            log_event!(
+                log::Level::Warn,
+                "default_query",
+                "profile_id" => id,
+                "duration_ms" => duration_ms,
+                "ok" => false,
+                "code" => error.code().as_str(),
+            );
+            diagnostics::record_error("default_query", error);
+        }
+    }
+    result
 }
 
 const MAX_SCRIPT: u64 = 50 * 1024 * 1024;
 
 #[tauri::command]
 pub async fn import_sql(state: State<'_, AppState>, id: String, path: String) -> Result<u64> {
-    let driver = driver(&state, &id).await?;
-    let unreadable = |e: std::io::Error| AppError::Invalid(format!("No se pudo leer el archivo: {e}"));
-    if std::fs::metadata(&path).map_err(unreadable)?.len() > MAX_SCRIPT {
-        return Err(AppError::Invalid("El archivo supera los 50 MB.".into()));
+    let started = Instant::now();
+    let result: Result<u64> = async {
+        let driver = driver(&state, &id).await?;
+        let unreadable =
+            |e: std::io::Error| AppError::Invalid(format!("No se pudo leer el archivo: {e}"));
+        if std::fs::metadata(&path).map_err(unreadable)?.len() > MAX_SCRIPT {
+            return Err(AppError::Invalid("El archivo supera los 50 MB.".into()));
+        }
+        let script = std::fs::read_to_string(&path).map_err(unreadable)?;
+        driver.run_script(&script).await
     }
-    let script = std::fs::read_to_string(&path).map_err(unreadable)?;
-    driver.run_script(&script).await
+    .await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(affected) => log_event!(
+            log::Level::Info,
+            "script_imported",
+            "profile_id" => id,
+            "duration_ms" => duration_ms,
+            "affected" => affected,
+        ),
+        Err(error) => {
+            log_event!(
+                log::Level::Warn,
+                "script_import_failed",
+                "profile_id" => id,
+                "duration_ms" => duration_ms,
+                "code" => error.code().as_str(),
+            );
+            diagnostics::record_error("import_sql", error);
+        }
+    }
+    result
 }

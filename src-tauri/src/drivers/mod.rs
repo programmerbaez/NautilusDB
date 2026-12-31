@@ -66,7 +66,7 @@ pub async fn connect(
     };
     let driver = tokio::time::timeout(Duration::from_secs(15), attempt)
         .await
-        .map_err(|_| AppError::Driver("Tiempo de conexión agotado.".into()))??;
+        .map_err(|_| AppError::Timeout("Tiempo de conexión agotado tras 15 segundos.".into()))??;
     Ok(match tunnel {
         Some(tunnel) => Arc::new(Tunneled { driver, _tunnel: tunnel }),
         None => driver,

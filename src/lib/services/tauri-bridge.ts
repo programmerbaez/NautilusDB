@@ -22,13 +22,34 @@ export const testConnection = (
 export const connect = (id: string) => invoke<DbObject[]>('connect', { id });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
 
-export function errorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) return String(error.message);
-  return String(error);
-}
-
 export const executeQuery = (id: string, query: string, page: number) =>
   invoke<QueryResult>('execute_query', { id, query, page });
 export const defaultQuery = (id: string, schema: string, name: string) =>
   invoke<string>('default_query', { id, schema, name });
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });
+export const exportDiagnostics = (path: string | null) =>
+  invoke<string>('export_diagnostics', { path });
+
+export interface AppErrorInfo {
+  code: string;
+  message: string;
+  action: string;
+}
+
+export function parseError(error: unknown): AppErrorInfo {
+  if (typeof error === 'object' && error && 'message' in error) {
+    const data = error as Record<string, unknown>;
+    return {
+      code: typeof data.code === 'string' ? data.code : '',
+      message: String(data.message),
+      action: typeof data.action === 'string' ? data.action : ''
+    };
+  }
+  return { code: '', message: String(error), action: '' };
+}
+
+export function errorMessage(error: unknown): string {
+  const { code, message, action } = parseError(error);
+  const text = [message, action].filter(Boolean).join(' ');
+  return code ? `${text} [${code}]` : text;
+}

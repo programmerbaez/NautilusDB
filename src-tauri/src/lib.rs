@@ -1,11 +1,15 @@
 mod commands;
+mod diagnostics;
 mod drivers;
 mod error;
+mod logging;
 mod profiles;
 mod query;
 mod security;
 mod ssh;
 mod state;
+
+use tauri::Manager;
 
 use commands::{connections, queries};
 
@@ -14,9 +18,23 @@ pub fn run() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_config_dir() {
+                logging::init(&dir);
+            }
+            crate::log_event!(
+                log::Level::Info,
+                "app_started",
+                "version" => env!("CARGO_PKG_VERSION"),
+                "os" => std::env::consts::OS,
+                "arch" => std::env::consts::ARCH,
+            );
+            Ok(())
+        })
         .manage(state::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
+            commands::export_diagnostics,
             connections::list_profiles,
             connections::save_profile,
             connections::delete_profile,

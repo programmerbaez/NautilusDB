@@ -1,36 +1,288 @@
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 
-#[derive(Debug, thiserror::Error)]
+/// Códigos estables que la UI y los diagnósticos pueden usar sin depender del texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    Auth,
+    Network,
+    Ssl,
+    Ssh,
+    Timeout,
+    Driver,
+    Invalid,
+    Keyring,
+    Storage,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Network => "network",
+            Self::Ssl => "ssl",
+            Self::Ssh => "ssh",
+            Self::Timeout => "timeout",
+            Self::Driver => "driver",
+            Self::Invalid => "invalid",
+            Self::Keyring => "keyring",
+            Self::Storage => "storage",
+        }
+    }
+
+    /// Acción sugerida para el usuario; `None` cuando el mensaje ya es accionable.
+    pub fn action(self) -> Option<&'static str> {
+        match self {
+            Self::Auth => Some(
+                "Verifica el usuario y la contraseña en los datos de la conexión y vuelve a intentarlo.",
+            ),
+            Self::Network => Some(
+                "Comprueba que el servidor esté encendido y accesible, y revisa el host, el puerto, la red y el firewall.",
+            ),
+            Self::Ssl => Some(
+                "Revisa el modo de cifrado y el certificado del servidor, o prueba con «Preferir SSL».",
+            ),
+            Self::Ssh => Some(
+                "Verifica el servidor SSH, el usuario, la clave o contraseña, y que el host esté registrado en known_hosts.",
+            ),
+            Self::Timeout => Some(
+                "Comprueba la conectividad con el servidor y vuelve a intentarlo; si persiste, reduce la consulta o el tiempo de espera.",
+            ),
+            Self::Driver => Some(
+                "Revisa la consulta, los permisos del usuario y el estado del servidor de base de datos.",
+            ),
+            Self::Invalid => None,
+            Self::Keyring => Some("Desbloquea el llavero del sistema y vuelve a intentarlo."),
+            Self::Storage => {
+                Some("Revisa los permisos de la carpeta de configuración de la aplicación.")
+            }
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Auth => "Autenticación fallida",
+            Self::Network => "Error de red",
+            Self::Ssl => "Error de SSL/TLS",
+            Self::Ssh => "Error del túnel SSH",
+            Self::Timeout => "Tiempo de espera agotado",
+            Self::Driver => "Error del motor de base de datos",
+            Self::Invalid => "",
+            Self::Keyring => "Error del llavero del sistema",
+            Self::Storage => "Error de almacenamiento de perfiles",
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum AppError {
-    #[error("{0}")]
     Invalid(String),
-    #[error("Base de datos: {0}")]
-    Database(#[from] sqlx::Error),
-    #[error("Llavero del sistema: {0}")]
-    Keyring(#[from] keyring::Error),
-    #[error("{0}")]
+    Database(sqlx::Error),
+    Keyring(keyring::Error),
     Driver(String),
-    #[error("Túnel SSH: {0}")]
     Ssh(String),
-    #[error("Archivo de perfiles: {0}")]
     Storage(String),
+    Timeout(String),
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
 
+impl From<sqlx::Error> for AppError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<keyring::Error> for AppError {
+    fn from(error: keyring::Error) -> Self {
+        Self::Keyring(error)
+    }
+}
+
+impl AppError {
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Invalid(_) => ErrorCode::Invalid,
+            Self::Database(error) => classify_sqlx(error),
+            Self::Keyring(_) => ErrorCode::Keyring,
+            Self::Driver(message) => classify_text(message).unwrap_or(ErrorCode::Driver),
+            Self::Ssh(_) => ErrorCode::Ssh,
+            Self::Storage(_) => ErrorCode::Storage,
+            Self::Timeout(_) => ErrorCode::Timeout,
+        }
+    }
+
+    pub fn action(&self) -> Option<&'static str> {
+        self.code().action()
+    }
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let detail = match self {
+            Self::Invalid(message) => return f.write_str(message),
+            Self::Database(error) => error.to_string(),
+            Self::Keyring(error) => error.to_string(),
+            Self::Driver(message)
+            | Self::Ssh(message)
+            | Self::Storage(message)
+            | Self::Timeout(message) => message.clone(),
+        };
+        let code = self.code();
+        if code == ErrorCode::Invalid {
+            return f.write_str(&detail);
+        }
+        write!(f, "{}: {detail}", code.prefix())
+    }
+}
+
+impl std::error::Error for AppError {}
+
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let kind = match self {
-            Self::Invalid(_) => "invalid",
-            Self::Database(_) => "database",
-            Self::Keyring(_) => "keyring",
-            Self::Driver(_) => "driver",
-            Self::Ssh(_) => "ssh",
-            Self::Storage(_) => "storage",
-        };
-        let mut s = serializer.serialize_struct("AppError", 2)?;
-        s.serialize_field("kind", kind)?;
-        s.serialize_field("message", &self.to_string())?;
-        s.end()
+        let mut state = serializer.serialize_struct("AppError", 3)?;
+        state.serialize_field("code", self.code().as_str())?;
+        state.serialize_field("message", &self.to_string())?;
+        state.serialize_field("action", &self.action())?;
+        state.end()
+    }
+}
+
+fn classify_sqlx(error: &sqlx::Error) -> ErrorCode {
+    match error {
+        sqlx::Error::Database(db) => {
+            let code = db.code().unwrap_or_default();
+            match code.as_ref() {
+                "28000" | "28P01" | "1044" | "1045" | "1698" | "23" => return ErrorCode::Auth,
+                _ => {}
+            }
+            classify_text(&format!("{code} {}", db.message())).unwrap_or(ErrorCode::Driver)
+        }
+        sqlx::Error::Io(error) => {
+            classify_text(&error.to_string()).unwrap_or(ErrorCode::Network)
+        }
+        sqlx::Error::Tls(_) => ErrorCode::Ssl,
+        sqlx::Error::PoolTimedOut => ErrorCode::Timeout,
+        sqlx::Error::PoolClosed | sqlx::Error::WorkerCrashed => ErrorCode::Driver,
+        other => classify_text(&other.to_string()).unwrap_or(ErrorCode::Driver),
+    }
+}
+
+/// Reconoce patrones de error de motores y drivers por su texto.
+pub fn classify_text(text: &str) -> Option<ErrorCode> {
+    let lowered = text.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lowered.contains(needle));
+
+    if has(&[
+        "wrongpass",
+        "noauth",
+        "authentication failed",
+        "authentication rejected",
+        "authentication required",
+        "password authentication failed",
+        "access denied",
+        "invalid password",
+        "invalid credentials",
+        "invalid_authorization",
+        "invalid username-password",
+        "login failed",
+        "not authorized",
+        "unauthorized",
+        "no password supplied",
+        "password is required",
+        "autenticación rechazada",
+        "pg_hba.conf",
+    ]) {
+        return Some(ErrorCode::Auth);
+    }
+    if has(&[
+        "ssl",
+        "tls",
+        "certificate",
+        "self-signed",
+        "handshake",
+        "unknown issuer",
+    ]) {
+        return Some(ErrorCode::Ssl);
+    }
+    if has(&[
+        "timed out",
+        "timeout",
+        "tiempo de conexión agotado",
+        "superó los",
+        "deadline exceeded",
+        "server selection timeout",
+    ]) {
+        return Some(ErrorCode::Timeout);
+    }
+    if has(&[
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "broken pipe",
+        "could not resolve",
+        "failed to lookup address",
+        "no route to host",
+        "network is unreachable",
+        "host unreachable",
+        "name or service not known",
+        "no such host",
+        "unexpected eof",
+        ": eof",
+        "connection aborted",
+        "failed to connect",
+        "connection timed out",
+    ]) {
+        return Some(ErrorCode::Network);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_stable_error_codes() {
+        assert_eq!(
+            AppError::Driver("Redis: WRONGPASS invalid username-password pair".into()).code(),
+            ErrorCode::Auth
+        );
+        assert_eq!(
+            AppError::Driver("MongoDB: connection refused".into()).code(),
+            ErrorCode::Network
+        );
+        assert_eq!(
+            AppError::Driver("Redis: invalid peer certificate".into()).code(),
+            ErrorCode::Ssl
+        );
+        assert_eq!(AppError::Ssh("autenticación rechazada".into()).code(), ErrorCode::Ssh);
+        assert_eq!(
+            AppError::Timeout("La consulta superó los 60 segundos.".into()).code(),
+            ErrorCode::Timeout
+        );
+        assert_eq!(
+            AppError::Driver("syntax error at or near SELECT".into()).code(),
+            ErrorCode::Driver
+        );
+        assert_eq!(AppError::Invalid("Falta el host.".into()).code(), ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn serializes_code_message_and_action() {
+        let value = serde_json::to_value(AppError::Timeout("La consulta superó los 60 segundos.".into()))
+            .unwrap();
+        assert_eq!(value["code"], "timeout");
+        assert!(value["message"].as_str().unwrap().contains("60 segundos"));
+        assert!(value["action"].as_str().unwrap().contains("conectividad"));
+    }
+
+    #[test]
+    fn sqlx_database_auth_codes_are_recognized() {
+        assert_eq!(classify_text("28000 invalid_authorization_specification"), Some(ErrorCode::Auth));
+        assert_eq!(classify_text("error: password authentication failed for user"), Some(ErrorCode::Auth));
+        assert_eq!(classify_text("Access denied for user 'root'@'localhost'"), Some(ErrorCode::Auth));
+        assert_eq!(classify_text("SSL handshake failed"), Some(ErrorCode::Ssl));
+        assert_eq!(classify_text("pool timed out while waiting"), Some(ErrorCode::Timeout));
+        assert_eq!(classify_text("error communicating with database: EOF"), Some(ErrorCode::Network));
     }
 }
