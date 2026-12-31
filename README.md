@@ -13,6 +13,7 @@ Cliente de escritorio open source para PostgreSQL, MariaDB/MySQL, SQLite, MongoD
 - **Ayuda integrada:** atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts` y TLS (`F1`).
 - **Actualizaciones firmadas:** canales estable y beta con verificación de firma antes de instalar.
 - **Observabilidad:** registro local JSON rotado y redactado, y exportación de diagnóstico desde **Acerca de**.
+- **Accesibilidad AA:** navegación completa por teclado, foco visible, contraste WCAG AA en temas claro y oscuro, objetivos táctiles de 24 px mínimo y pruebas automatizadas con axe en CI.
 
 ## Instalación
 Descarga el instalador desde [Releases](https://github.com/programmerbaez/NautilusDB/releases).
@@ -37,6 +38,17 @@ Los checksums `SHA256SUMS-*.txt` se adjuntan a cada borrador para verificar las 
 4. Usa **Historial** para recuperar consultas de la conexión, **Anterior/Siguiente** para paginar y el separador para redimensionar el editor.
 
 La interfaz está disponible en español e inglés. **Ajustes** permite cambiar el tema y el idioma (o seguir el del sistema); **Ayuda** (`F1`) incluye los atajos, la sintaxis de cada motor y una guía de solución de problemas.
+
+### Accesibilidad y teclado
+- **Foco:** todos los controles muestran un contorno visible al enfocarse con teclado y el primer `Tab` activa el enlace **Saltar al contenido principal**.
+- **Explorador:** `↑`/`↓`, `Inicio`/`Fin` recorren los objetos y `Enter` los abre; las confirmaciones de borrado e importación devuelven el foco al control de origen.
+- **Pestañas:** `←`/`→`, `Inicio`/`Fin` cambian de pestaña y `Supr`/`Retroceso` la cierran; el foco pasa a la pestaña vecina o al contenido principal.
+- **Cuadrícula:** `↑`/`↓`/`←`/`→`, `Av Pág`/`Re Pág`, `Inicio`/`Fin` y `Ctrl+Inicio`/`Ctrl+Fin` recorren filas y columnas virtualizadas.
+- **Separador:** `↑`/`↓` ajustan la división un 2 %, `Shift+↑`/`Shift+↓` un 10 % e `Inicio`/`Fin` la llevan a los extremos.
+- **Diálogos y listas:** `Escape` cierra el diálogo o la lista desplegable, el foco queda atrapado dentro del diálogo modal y vuelve al control que lo abrió; los selectores funcionan con flechas, `Inicio`/`Fin`, `Enter`/`Espacio` y `Tab`.
+- **Estados:** la carga usa esqueletos e indicadores con `role="status"`, los errores usan `role="alert"` y las acciones confirman con notificaciones cerrables.
+- **Contraste y tamaño:** los temas claro y oscuro cumplen WCAG 2.1 AA (texto ≥ 4.5:1, controles ≥ 3:1); los botones miden al menos 32 px y las acciones al menos 24 px. Se respeta `prefers-reduced-motion`.
+- **Ventana y zoom:** la interfaz funciona desde 800×520 y con zoom del 200 % (ventana efectiva 400×260) sin desbordamiento horizontal; el área de trabajo y los diálogos se desplazan cuando no caben.
 
 ### Sintaxis rápida
 - **PostgreSQL / MariaDB / MySQL / SQLite:** SQL. Las comillas de identificadores son dobles en PostgreSQL y SQLite, e invertidas en MariaDB/MySQL. Solo se pagina una sentencia.
@@ -87,8 +99,11 @@ Requisitos y comandos básicos: consulta [CONTRIBUTING.md](CONTRIBUTING.md).
     npm install
     npm run tauri dev
     npm run check
+    npm run test:a11y
     cargo test --manifest-path src-tauri/Cargo.toml
     cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+Las pruebas de interfaz usan Playwright con Chromium y `@axe-core/playwright`; la primera vez instala el navegador con `npx playwright install chromium`. En macOS también se puede usar un navegador Chromium instalado indicando `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. CI las ejecuta en el job `a11y` y publica el informe como artefacto.
 
 El binario admite `--version` y la variable `NAUTILUSDB_SMOKE_TEST=1` (arranca y sale con código 0) para el smoke test de CI.
 

@@ -1,6 +1,7 @@
 export type Locale = 'es' | 'en';
 
 const esMessages = {
+  'app.skipToContent': 'Saltar al contenido principal',
   'app.updateAvailableTitle': 'Hay una actualización disponible',
   'app.updateButton': 'Actualización v{version}',
   'app.fontSizeTitle': 'Cambiar tamaño de letra del editor',
@@ -14,6 +15,13 @@ const esMessages = {
   'app.footerVersion': 'v{version} en {os}',
   'app.browserPreview': 'Vista previa en navegador',
   'app.backendError': 'No se pudo contactar con el backend. Reinicia la app.',
+
+  'common.loading': 'Cargando…',
+
+  'toast.region': 'Notificaciones',
+  'toast.dismiss': 'Cerrar notificación',
+  'toast.connectionSaved': 'Conexión guardada.',
+  'toast.connectionDeleted': 'Conexión eliminada.',
 
   'theme.system': 'Sistema',
   'theme.light': 'Claro',
@@ -78,7 +86,17 @@ const esMessages = {
   'sidebar.cancel': 'Cancelar',
   'sidebar.run': 'Ejecutar',
   'sidebar.importDone': 'Importación terminada. Filas afectadas: {count}.',
+  'sidebar.importConfirmLabel': 'Confirmar importación',
+  'sidebar.loading': 'Cargando conexiones…',
   'sidebar.connect': 'Conectar',
+  'sidebar.connectTo': 'Conectar a {name}',
+  'sidebar.connecting': 'Conectando a {name}…',
+  'sidebar.refreshNamed': 'Actualizar objetos de {name}',
+  'sidebar.disconnectNamed': 'Desconectar de {name}',
+  'sidebar.editNamed': 'Editar {name}',
+  'sidebar.deleteNamed': 'Eliminar {name}',
+  'sidebar.deleteConfirmNamed': 'Confirmar eliminación de {name}',
+  'sidebar.treeAria': 'Objetos de {name}',
   'sidebar.refresh': 'Actualizar',
   'sidebar.disconnect': 'Desconectar',
   'sidebar.edit': 'Editar',
@@ -142,18 +160,23 @@ const esMessages = {
   'workspace.running': 'Ejecutando…',
   'workspace.noRows': 'Sin filas. Filas afectadas: {affected}.',
   'workspace.noResults': 'Sin resultados.',
+  'workspace.editorAria': 'Editor de consultas de {title}',
+  'workspace.splitterAria': 'Redimensionar editor y resultados',
+  'workspace.resultsAria': 'Resultados',
 
   'tabs.aria': 'Pestañas',
   'tabs.title': '{title} en {profile}',
   'tabs.close': 'Cerrar {title}',
   'tabs.new': 'Nueva pestaña',
 
+  'grid.aria': 'Resultados de la consulta',
   'grid.null': 'NULL'
 } as const;
 
 export type MessageKey = keyof typeof esMessages;
 
 const enMessages: Record<MessageKey, string> = {
+  'app.skipToContent': 'Skip to main content',
   'app.updateAvailableTitle': 'An update is available',
   'app.updateButton': 'Update v{version}',
   'app.fontSizeTitle': 'Change editor font size',
@@ -167,6 +190,13 @@ const enMessages: Record<MessageKey, string> = {
   'app.footerVersion': 'v{version} on {os}',
   'app.browserPreview': 'Browser preview',
   'app.backendError': 'Could not reach the backend. Restart the app.',
+
+  'common.loading': 'Loading…',
+
+  'toast.region': 'Notifications',
+  'toast.dismiss': 'Dismiss notification',
+  'toast.connectionSaved': 'Connection saved.',
+  'toast.connectionDeleted': 'Connection deleted.',
 
   'theme.system': 'System',
   'theme.light': 'Light',
@@ -231,7 +261,17 @@ const enMessages: Record<MessageKey, string> = {
   'sidebar.cancel': 'Cancel',
   'sidebar.run': 'Run',
   'sidebar.importDone': 'Import finished. Rows affected: {count}.',
+  'sidebar.importConfirmLabel': 'Confirm import',
+  'sidebar.loading': 'Loading connections…',
   'sidebar.connect': 'Connect',
+  'sidebar.connectTo': 'Connect to {name}',
+  'sidebar.connecting': 'Connecting to {name}…',
+  'sidebar.refreshNamed': 'Refresh objects for {name}',
+  'sidebar.disconnectNamed': 'Disconnect from {name}',
+  'sidebar.editNamed': 'Edit {name}',
+  'sidebar.deleteNamed': 'Delete {name}',
+  'sidebar.deleteConfirmNamed': 'Confirm delete for {name}',
+  'sidebar.treeAria': 'Objects in {name}',
   'sidebar.refresh': 'Refresh',
   'sidebar.disconnect': 'Disconnect',
   'sidebar.edit': 'Edit',
@@ -295,12 +335,16 @@ const enMessages: Record<MessageKey, string> = {
   'workspace.running': 'Running…',
   'workspace.noRows': 'No rows. Rows affected: {affected}.',
   'workspace.noResults': 'No results.',
+  'workspace.editorAria': 'Query editor for {title}',
+  'workspace.splitterAria': 'Resize editor and results',
+  'workspace.resultsAria': 'Results',
 
   'tabs.aria': 'Tabs',
   'tabs.title': '{title} on {profile}',
   'tabs.close': 'Close {title}',
   'tabs.new': 'New tab',
 
+  'grid.aria': 'Query results',
   'grid.null': 'NULL'
 };
 
@@ -332,6 +376,9 @@ const esHelp: HelpContent = {
     { keys: 'Ctrl/Cmd + Shift + W', description: 'Cierra la pestaña activa.' },
     { keys: 'Ctrl/Cmd + K', description: 'Enfoca el filtro de tablas y claves.' },
     { keys: 'Ctrl/Cmd + 1…9', description: 'Cambia a la pestaña indicada.' },
+    { keys: '← / →', description: 'Cambia de pestaña en la barra de pestañas.' },
+    { keys: 'Supr', description: 'Cierra la pestaña enfocada en la barra de pestañas.' },
+    { keys: '↑ / ↓ / Inicio / Fin', description: 'Recorre los objetos del explorador y las celdas de resultados.' },
     { keys: 'Ctrl/Cmd + Enter', description: 'Ejecuta la selección o todo el editor.' },
     { keys: 'Ctrl/Cmd + ,', description: 'Abre Ajustes.' },
     { keys: 'F1', description: 'Abre esta ayuda.' }
@@ -428,6 +475,9 @@ const enHelp: HelpContent = {
     { keys: 'Ctrl/Cmd + Shift + W', description: 'Close the active tab.' },
     { keys: 'Ctrl/Cmd + K', description: 'Focus the table and key filter.' },
     { keys: 'Ctrl/Cmd + 1…9', description: 'Switch to the indicated tab.' },
+    { keys: '← / →', description: 'Switch tabs in the tab bar.' },
+    { keys: 'Delete', description: 'Close the focused tab in the tab bar.' },
+    { keys: '↑ / ↓ / Home / End', description: 'Move through explorer objects and result cells.' },
     { keys: 'Ctrl/Cmd + Enter', description: 'Run the selection or the whole editor.' },
     { keys: 'Ctrl/Cmd + ,', description: 'Open Settings.' },
     { keys: 'F1', description: 'Open this help.' }

@@ -7,6 +7,11 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Añadido
 
+- Accesibilidad WCAG 2.1 AA: navegación completa por teclado del explorador (árbol ARIA), pestañas, cuadrícula virtualizada, separador redimensionable, selectores (listbox), diálogos modales nativos con trampa y restauración de foco, e historial.
+- Enlace **Saltar al contenido principal**, foco visible global, etiquetas accesibles en el editor y regiones con `role="status"`/`role="alert"` y `aria-busy`.
+- Estados consistentes de carga (esqueletos e indicadores), vacío, error y notificaciones toast cerrables.
+- Pruebas automatizadas con Playwright y `@axe-core/playwright` (`npm run test:a11y`): análisis axe en pantallas y estados principales en temas claro y oscuro, interacción por teclado, contraste AA de tokens, objetivos táctiles mínimos, ventana 800×520 y zoom del 200 %; se ejecutan en el job `a11y` de CI.
+- Ayuda integrada con los nuevos atajos de teclado.
 - Catálogo de internacionalización en español e inglés con detección del idioma del sistema, persistencia de la preferencia y selector de idioma en «Ajustes» (`Ctrl/Cmd+,`).
 - Traducción de los mensajes de error del backend mediante códigos estables, títulos y acciones localizados y traducción del detalle técnico.
 - Ayuda integrada (`F1`) con atajos de teclado, sintaxis por motor y solución de problemas de llavero, SSH/`known_hosts`, TLS y diagnóstico.
@@ -14,14 +19,19 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Cambiado
 
+- Paleta de ambos temas ajustada para cumplir contraste AA (texto ≥ 4.5:1, controles ≥ 3:1) y controles ampliados (32 px de alto y 24 px de objetivo táctil mínimo, separador de 24 px).
+- Diálogos migrados a `<dialog>` nativo con título enfocable, cierre con `Escape` y foco devuelto al control de origen.
+- La ventana mínima de 800×520 y el zoom del 200 % mantienen la interfaz usable: cabecera adaptable, área de trabajo desplazable y diálogos con desplazamiento vertical.
+- Se respeta `prefers-reduced-motion` en animaciones de carga.
 - Todos los textos visibles de la interfaz, incluidos `aria-label`, `title`, `placeholder` y `alt`, usan el catálogo i18n.
 - Los errores y el estado de las actualizaciones se guardan sin traducir para que un cambio de idioma actualice la interfaz sin recargar.
 - Los errores serializados del backend incluyen `detail` sin prefijo ni acción para permitir su localización en el frontend.
 
 ### Documentación
 
-- `README.md` reescrito con todas las funciones, límites conocidos, modelo de seguridad, actualizaciones y guía de desarrollo.
-- `CHANGELOG.md` actualizado con los cambios de internacionalización, ayuda y documentación.
+- `README.md` reescrito con todas las funciones, límites conocidos, modelo de seguridad, accesibilidad y teclado, actualizaciones y guía de desarrollo.
+- `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe y el job `a11y` de CI.
+- `CHANGELOG.md` actualizado con los cambios de accesibilidad, interfaz, internacionalización, ayuda y documentación.
 
 ## [0.1.0] - 2026-12-30
 

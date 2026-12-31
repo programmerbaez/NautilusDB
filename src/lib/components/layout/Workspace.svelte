@@ -1,7 +1,11 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
   import DataGrid from '$lib/components/viewers/DataGrid.svelte';
   import JsonTree from '$lib/components/viewers/JsonTree.svelte';
+  import AlertMessage from '$lib/components/ui/AlertMessage.svelte';
+  import EmptyState from '$lib/components/ui/EmptyState.svelte';
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { workbench } from '$lib/stores/workbench.svelte';
   import type { Tab } from '$lib/stores/session.svelte';
@@ -18,41 +22,73 @@
     const box = section.getBoundingClientRect();
     workbench.resize(((event.clientY - box.top) / box.height) * 100);
   }
+
+  function resizeKey(event: KeyboardEvent) {
+    const step = event.shiftKey ? 10 : 2;
+    let next: number | null = null;
+    if (event.key === 'ArrowUp') next = workbench.split - step;
+    else if (event.key === 'ArrowDown') next = workbench.split + step;
+    else if (event.key === 'Home') next = 15;
+    else if (event.key === 'End') next = 75;
+    if (next === null) return;
+    event.preventDefault();
+    workbench.resize(next);
+  }
+
+  async function useHistory(query: string) {
+    tab.text = query;
+    showHistory = false;
+    await tick();
+    editor?.focus();
+  }
 </script>
 
-<section bind:this={section} class="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[var(--split)_auto_auto_1fr]"
+<section bind:this={section} id="workspace-panel" aria-labelledby={tab.id}
+  class="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(60px,var(--split))_auto_auto_minmax(80px,1fr)] overflow-auto"
   style="--split: {workbench.split}%">
   <div class="min-h-0" style="font-size: {workbench.fontSize}px"><QueryEditor bind:this={editor} {tab} {run} /></div>
-  <div role="separator" aria-orientation="horizontal" class="h-1 cursor-row-resize touch-none bg-line hover:bg-accent"
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div role="separator" tabindex="0" aria-orientation="horizontal" aria-label={t('workspace.splitterAria')}
+    aria-valuemin={15} aria-valuemax={75} aria-valuenow={Math.round(workbench.split)}
+    class="splitter" onkeydown={resizeKey}
     onpointerdown={(e) => e.currentTarget.setPointerCapture(e.pointerId)} onpointermove={drag}></div>
-  <div class="flex items-center gap-2 border-b border-line bg-panel px-3 py-1">
-    <button class="btn bg-accent text-bg" disabled={tab.busy} onclick={run}>{t('workspace.run')}</button>
-    <span class="truncate text-muted">{tab.profile.name}</span>
-    <button class="btn" aria-expanded={showHistory} onclick={() => (showHistory = !showHistory)}>{t('workspace.history')}</button>
-    <span class="ml-auto">{t('workspace.page', { page: tab.page + 1 })}</span>
-    <button class="btn" disabled={tab.busy || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
-    <button class="btn" disabled={tab.busy || !tab.result?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>
+  <div class="flex flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+    <button type="button" class="btn bg-accent text-bg" disabled={tab.busy} onclick={run}>
+      {#if tab.busy}<Spinner />{/if}
+      {t('workspace.run')}
+    </button>
+    <span class="min-w-0 max-w-48 truncate text-muted">{tab.profile.name}</span>
+    <button type="button" class="btn" aria-expanded={showHistory}
+      aria-controls={showHistory ? 'history-panel' : undefined}
+      onclick={() => (showHistory = !showHistory)}>{t('workspace.history')}</button>
+    <div class="ml-auto flex flex-wrap items-center gap-2">
+      <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
+      <button type="button" class="btn" disabled={tab.busy || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
+      <button type="button" class="btn" disabled={tab.busy || !tab.result?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>
+    </div>
   </div>
-  <div class="min-h-0 overflow-auto">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div role="region" aria-label={t('workspace.resultsAria')} tabindex="0" aria-busy={tab.busy}
+    class="min-h-0 overflow-auto">
     {#if showHistory}
-      <ul class="p-2">
+      <ul id="history-panel" class="grid gap-0.5 p-2">
         {#each entries as h (h.at + h.query)}
-          <li><button class="w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel" title={new Date(h.at).toLocaleString()}
-            onclick={() => { tab.text = h.query; showHistory = false; }}>{h.query}</button></li>
+          <li><button type="button" class="min-h-8 w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"
+            title={new Date(h.at).toLocaleString()} onclick={() => useHistory(h.query)}>{h.query}</button></li>
         {:else}
-          <li class="p-2 text-muted">{t('workspace.noHistory')}</li>
+          <li><EmptyState text={t('workspace.noHistory')} class="p-2" /></li>
         {/each}
       </ul>
-      {#if entries.length}<button class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
+      {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
     {:else}
-    {#if tab.error}<p role="alert" class="p-3 break-words text-accent select-text">{errorMessage(tab.error)}</p>{/if}
+    {#if tab.error}<div class="p-3"><AlertMessage message={errorMessage(tab.error)} /></div>{/if}
     {#if tab.busy}
-      <p class="p-3 text-muted">{t('workspace.running')}</p>
+      <div class="p-3"><Spinner label={t('workspace.running')} /></div>
     {:else if tab.result?.type === 'table'}
       {#if tab.result.columns.length}
         {#key tab.result}<DataGrid columns={tab.result.columns} rows={tab.result.rows} />{/key}
       {:else}
-        <p class="p-3 text-muted">{t('workspace.noRows', { affected: tab.result.affected })}</p>
+        <EmptyState text={t('workspace.noRows', { affected: tab.result.affected })} class="p-3" />
       {/if}
     {:else if tab.result}
       <div class="p-3">
@@ -60,7 +96,7 @@
           {#each tab.result.documents as document, i (i)}
             <JsonTree name={String(tab.page * 500 + i + 1)} value={document} open={tab.result.documents.length === 1} />
           {:else}
-            <p class="text-muted">{t('workspace.noResults')}</p>
+            <EmptyState text={t('workspace.noResults')} />
           {/each}
         {/key}
       </div>

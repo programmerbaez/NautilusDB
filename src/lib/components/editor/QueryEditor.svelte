@@ -1,15 +1,19 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { json } from '@codemirror/lang-json';
   import { MariaSQL, PostgreSQL, sql, SQLite } from '@codemirror/lang-sql';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-  import { Prec } from '@codemirror/state';
+  import { Compartment, Prec } from '@codemirror/state';
   import { keymap } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { basicSetup, EditorView } from 'codemirror';
+  import { t } from '$lib/i18n';
   import type { Tab } from '$lib/stores/session.svelte';
 
   let { tab, run }: { tab: Tab; run: () => void } = $props();
   let view: EditorView | undefined;
+  const aria = new Compartment();
+  const label = () => t('workspace.editorAria', { title: tab.title });
 
   const colors = HighlightStyle.define([
     { tag: tags.keyword, color: 'var(--accent)' },
@@ -18,6 +22,7 @@
   ]);
   const look = EditorView.theme({
     '&': { height: '100%', backgroundColor: 'var(--bg)', color: 'var(--fg)' },
+    '&.cm-focused': { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
     '.cm-content': { caretColor: 'var(--fg)' },
     '.cm-cursor': { borderLeftColor: 'var(--fg)' },
     '.cm-gutters': { backgroundColor: 'var(--panel)', color: 'var(--muted)', border: 'none' },
@@ -31,24 +36,34 @@
     return from === to ? view.state.doc.toString() : view.state.sliceDoc(from, to);
   }
 
+  export function focus() {
+    view?.focus();
+  }
+
   function mount(node: HTMLElement) {
-    const engine = tab.profile.engine;
-    const language =
-      engine === 'mongodb' ? [json()]
-      : engine === 'redis' ? []
-      : [sql({ dialect: engine === 'postgresql' ? PostgreSQL : engine === 'sqlite' ? SQLite : MariaSQL })];
-    view = new EditorView({
-      parent: node,
-      doc: tab.text,
-      extensions: [
-        Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (run(), true) }])),
-        basicSetup, language, look, syntaxHighlighting(colors),
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged) tab.text = u.state.doc.toString();
-        })
-      ]
+    return untrack(() => {
+      const engine = tab.profile.engine;
+      const language =
+        engine === 'mongodb' ? [json()]
+        : engine === 'redis' ? []
+        : [sql({ dialect: engine === 'postgresql' ? PostgreSQL : engine === 'sqlite' ? SQLite : MariaSQL })];
+      view = new EditorView({
+        parent: node,
+        doc: tab.text,
+        extensions: [
+          Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (run(), true) }])),
+          basicSetup, language, look, syntaxHighlighting(colors),
+          aria.of(EditorView.contentAttributes.of({ 'aria-label': label() })),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) tab.text = u.state.doc.toString();
+          })
+        ]
+      });
+      return () => {
+        view?.destroy();
+        view = undefined;
+      };
     });
-    return { destroy: () => view?.destroy() };
   }
 
   $effect(() => {
@@ -57,6 +72,11 @@
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
     }
   });
+
+  $effect(() => {
+    const next = label();
+    view?.dispatch({ effects: aria.reconfigure(EditorView.contentAttributes.of({ 'aria-label': next })) });
+  });
 </script>
 
-<div use:mount class="h-full min-h-0 select-text"></div>
+<div {@attach mount} class="h-full min-h-0 select-text"></div>

@@ -35,13 +35,16 @@ Puesta en marcha:
 
 ## Estructura del proyecto
 
-- `src/App.svelte`: estructura principal, cabecera, atajos globales y montaje de diálogos.
+- `src/App.svelte`: estructura principal, cabecera, atajo de salto, atajos globales y montaje de diálogos.
 - `src/lib/components/layout/`: `Sidebar`, `ConnectionDialog`, `Workspace`, `TabBar`, `AboutDialog`, `SettingsDialog` y `HelpDialog`.
-- `src/lib/components/editor/`: `QueryEditor` (CodeMirror con resaltado por motor).
-- `src/lib/components/viewers/`: `DataGrid` y `JsonTree`.
+- `src/lib/components/editor/`: `QueryEditor` (CodeMirror con resaltado por motor y etiqueta accesible).
+- `src/lib/components/viewers/`: `DataGrid` (cuadrícula ARIA virtualizada) y `JsonTree`.
+- `src/lib/components/ui/`: `Select` (listbox con teclado), `ToastRegion`, `Spinner`, `Skeleton`, `EmptyState` y `AlertMessage`.
+- `src/lib/attachments/modal.ts`: acción `{@attach modal}` para diálogos nativos con trampa y restauración de foco.
 - `src/lib/i18n/catalog.ts`: catálogo de textos de interfaz, ayuda estructurada, títulos/acciones de error por código y traducción de mensajes del backend.
 - `src/lib/i18n/errors.ts`: interpretación de errores de Tauri y localización por código estable.
-- `src/lib/stores/`: estado con runes de Svelte 5 (`locale`, `theme`, `session`, `workbench`, `updates`).
+- `src/lib/stores/`: estado con runes de Svelte 5 (`locale`, `theme`, `session`, `workbench`, `updates`, `toast`).
+- `tests/`: pruebas Playwright de accesibilidad (axe), teclado y maquetación, con backend Tauri simulado en `tests/mock-tauri.ts`.
 - `src/lib/services/tauri-bridge.ts`: envoltorios tipados de los comandos Tauri.
 - `src-tauri/src/commands/`: comandos de conexiones, consultas, información de la app, diagnóstico y actualizaciones.
 - `src-tauri/src/drivers/`: implementaciones PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis.
@@ -81,6 +84,16 @@ Todo texto visible para el usuario debe salir del catálogo; no debe quedar text
 - Respeta los límites existentes (tiempos de espera, paginación de 500, pools, solo `known_hosts` para SSH, importación `.sql` de hasta 50 MB) o actualiza la documentación si cambian.
 - Añade pruebas unitarias para la lógica nueva (clasificación de errores, redacción, canales, consultas) y ejecuta Clippy sin advertencias.
 
+### Accesibilidad (WCAG 2.1 AA)
+
+- Usa elementos nativos con semántica correcta (`button`, `dialog`, `label`, `table`) antes que ARIA; añade ARIA solo para patrones compuestos (árbol, pestañas, listbox, cuadrícula).
+- Todo control debe ser alcanzable con `Tab` y mostrar foco visible; no elimines el contorno global de `:focus-visible`. Los objetivos táctiles miden al menos 24 px (32 px en botones e iconos).
+- Los diálogos usan `<dialog>` con `showModal()`, título enfocable (`data-dialog-title`) y `{@attach modal}`; no los sustituyas por capas `div` sin trampa y restauración de foco.
+- Los cambios de estado se anuncian: `role="status"` para carga y éxito, `role="alert"` para errores, toasts cerrables con el botón **Cerrar notificación**.
+- Usa los tokens de `src/app.css` (`--bg`, `--panel`, `--fg`, `--muted`, `--line`, `--control`, `--accent`); `tests/layout.spec.ts` comprueba el contraste AA en ambos temas, así que cualquier token nuevo debe mantenerlo.
+- Respeta `prefers-reduced-motion` y evita animaciones imprescindibles para comprender el estado.
+- Al añadir una pantalla o estado nuevo, añade una prueba axe en `tests/a11y.spec.ts` y, si tiene interacción por teclado, en `tests/interaction.spec.ts`.
+
 ## Pruebas y comprobaciones
 
 Ejecuta antes de enviar un cambio:
@@ -89,6 +102,7 @@ Ejecuta antes de enviar un cambio:
 | --- | --- |
 | Tipos y Svelte | `npm run check` |
 | Compilación del frontend | `npm run build` |
+| Pruebas de accesibilidad, teclado y maquetación | `npm run test:a11y` |
 | Clippy (como CI) | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
 | Pruebas Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
 | Compilar binario | `cargo build --manifest-path src-tauri/Cargo.toml` |
@@ -100,12 +114,23 @@ En Windows el binario es `src-tauri/target/debug/nautilusdb.exe`. En Linux, el s
     NAUTILUSDB_SMOKE_TEST=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       xvfb-run -a ./src-tauri/target/debug/nautilusdb
 
-`npm run check` puede mostrar advertencias de Svelte por las acciones `use:` de los diálogos; debe terminar sin errores. No hay framework de pruebas de componentes en el frontend, así que los cambios de interfaz se validan manualmente.
+### Pruebas de interfaz
 
-CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu, macOS y Windows: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
+`npm run test:a11y` compila la app, la sirve con `vite preview` en `http://127.0.0.1:4173` y ejecuta Playwright:
+
+- `tests/a11y.spec.ts`: análisis axe (etiquetas `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) sobre inicio, área de trabajo, documentos JSON, error de consulta, diálogos, carga, toast y selector abierto, en tema claro y oscuro. Debe quedar sin violaciones.
+- `tests/interaction.spec.ts`: navegación por teclado del enlace de salto, editor, árbol, pestañas, cuadrícula virtualizada, separador, historial, diálogos y selectores, con comprobaciones de foco.
+- `tests/layout.spec.ts`: contraste AA de los tokens en ambos temas, objetivos táctiles mínimos, ventana 800×520 y zoom del 200 % (400×260).
+
+La primera vez ejecuta `npx playwright install chromium` (en CI se usa `--with-deps`). Playwright también arranca con el Chromium instalado si defines `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`; en macOS detecta automáticamente Brave si Playwright no tiene su navegador. Las pruebas no necesitan binario Rust: `tests/mock-tauri.ts` simula los comandos Tauri mediante `page.addInitScript`.
+
+CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu el job `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto) y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
 
 ### Comprobación manual recomendada
 
+- **Teclado y foco:** recorre la app solo con `Tab`, flechas, `Enter`, `Espacio`, `Escape` y `Supr`; comprueba el enlace de salto, el árbol, las pestañas, la cuadrícula, el separador, los diálogos (foco atrapado y devuelto) y los selectores. El foco debe ser siempre visible y predecible.
+- **Temas y contraste:** alterna Claro, Oscuro y Sistema en **Ajustes** y revisa que textos, estados deshabilitados, foco y errores mantengan contraste AA.
+- **Ventana y zoom:** reduce la ventana a 800×520 y prueba zoom del 200 %; no debe haber desplazamiento horizontal de la página y los diálogos deben caber y desplazarse.
 - **Idioma:** cambia entre Sistema, Español e Inglés en **Ajustes** (`Ctrl/Cmd+,`) y recorre cabecera, panel lateral, diálogo de conexión, editor, resultados, pestañas, ayuda, acerca de y estados de error; no debe quedar texto sin traducir. Con el sistema en español/inglés, «Sistema» debe seguir el idioma del navegador o WebView.
 - **Errores:** prueba credenciales incorrectas (auth), host/puerto cerrado (red), TLS inválido (ssl), `known_hosts` ausente (ssh), consulta lenta (timeout) y un error de sintaxis (driver); cada uno debe mostrar código y acción localizados.
 - **Ayuda:** `F1` abre la ayuda con atajos, sintaxis por motor y solución de problemas de llavero, SSH y TLS.

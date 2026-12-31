@@ -4,12 +4,19 @@
   import Database from '@lucide/svelte/icons/database';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Trash from '@lucide/svelte/icons/trash-2';
   import Unplug from '@lucide/svelte/icons/unplug';
+  import { tick } from 'svelte';
   import ConnectionDialog from './ConnectionDialog.svelte';
+  import AlertMessage from '$lib/components/ui/AlertMessage.svelte';
+  import EmptyState from '$lib/components/ui/EmptyState.svelte';
+  import Skeleton from '$lib/components/ui/Skeleton.svelte';
+  import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import type { MessageKey } from '$lib/i18n/catalog';
   import { session } from '$lib/stores/session.svelte';
+  import { toasts } from '$lib/stores/toast.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, DbObject } from '$lib/types/database';
 
@@ -20,7 +27,13 @@
   let busy = $state('');
   let error = $state<unknown>(null);
   let errorKey = $state<MessageKey | null>(null);
-  let notice = $state<number | null>(null);
+  let loading = $state(true);
+  let filter = $state('');
+  let pending = $state<{ path: string; id: string; name: string } | null>(null);
+  let root: HTMLElement;
+  let confirmButton = $state<HTMLButtonElement>();
+  let importRun = $state<HTMLButtonElement>();
+  let importButton = $state<HTMLButtonElement>();
 
   const blank = (): ConnectionProfile => ({
     id: '', name: '', engine: 'postgresql', host: 'localhost', port: 5432,
@@ -40,7 +53,17 @@
     }
   }
 
-  const reload = () => run('', async () => { profiles = await bridge.listProfiles(); });
+  async function loadInitial() {
+    try {
+      profiles = await bridge.listProfiles();
+    } catch (e) {
+      error = e;
+    } finally {
+      loading = false;
+    }
+  }
+
+  const reload = () => run('load', async () => { profiles = await bridge.listProfiles(); });
   const open = (p: ConnectionProfile) => run(p.id, async () => {
     if (!objects[p.id]) objects[p.id] = await bridge.connect(p.id);
     session.select(p);
@@ -51,21 +74,45 @@
     delete objects[id];
     session.forget(id);
   });
+
+  async function startDelete(id: string) {
+    confirming = id;
+    await tick();
+    confirmButton?.focus();
+  }
+
+  async function cancelDelete(id: string) {
+    confirming = '';
+    await tick();
+    root?.querySelector<HTMLButtonElement>(`[data-delete="${id}"]`)?.focus();
+  }
+
   const remove = (id: string) => run(id, async () => {
     await bridge.deleteProfile(id);
     delete objects[id];
     session.forget(id);
     confirming = '';
-    await bridge.listProfiles().then((list) => (profiles = list));
+    profiles = await bridge.listProfiles();
+    toasts.success('toast.connectionDeleted');
+    await tick();
+    document.getElementById('object-filter')?.focus();
   });
 
-  let pending = $state<{ path: string; id: string; name: string } | null>(null);
+  $effect(() => {
+    if (!pending) return;
+    tick().then(() => importRun?.focus());
+  });
+
+  async function cancelImport() {
+    pending = null;
+    await tick();
+    importButton?.focus();
+  }
 
   /** SQLite se añade como conexión; un .sql se ejecuta en la conexión activa. */
   async function importFile() {
     error = null;
     errorKey = null;
-    notice = null;
     pending = null;
     const path = await pickFile({
       filters: [{ name: t('sidebar.importFilterName'), extensions: ['sql', 'sqlite', 'sqlite3', 'db'] }]
@@ -97,74 +144,151 @@
     run(id, async () => {
       try {
         const affected = await bridge.importSql(id, path);
-        notice = affected;
+        toasts.success('sidebar.importDone', { count: affected });
       } finally {
         objects[id] = await bridge.connect(id);
+        await tick();
+        importButton?.focus();
       }
     });
   }
 
-  let filter = $state('');
+  const objectLabel = (o: DbObject) =>
+    `${['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
+
   const visible = (list: DbObject[]) =>
     list.filter((o) => `${o.schema}.${o.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
+  const visibleTree = (list: DbObject[]) => visible(list).filter((o) => o.kind !== 'notice');
+  const visibleNotices = (list: DbObject[]) => visible(list).filter((o) => o.kind === 'notice');
 
-  reload();
+  function onTreeKeydown(event: KeyboardEvent) {
+    const items = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0) return;
+    let next = index;
+    if (event.key === 'ArrowDown') next = Math.min(items.length - 1, index + 1);
+    else if (event.key === 'ArrowUp') next = Math.max(0, index - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else return;
+    event.preventDefault();
+    items[next]?.focus();
+  }
+
+  loadInitial();
 </script>
 
-<aside class="min-h-0 overflow-auto border-r border-line bg-panel p-3">
-  <div class="mb-2 flex items-center justify-between">
-    <h2 class="flex items-center gap-2 font-semibold"><Database size={14} /> {t('sidebar.connections')}</h2>
-    <button class="ml-auto mr-2" aria-label={t('sidebar.importAria')} title={t('sidebar.importTitle')} disabled={busy !== ''} onclick={importFile}><Upload size={15} /></button>
-    <button aria-label={t('sidebar.newConnection')} title={t('sidebar.newConnection')} onclick={() => (editing = blank())}><Plus size={16} /></button>
+<aside bind:this={root} aria-label={t('sidebar.connections')}
+  class="min-h-0 min-w-0 overflow-auto border-r border-line bg-panel p-2.5">
+  <div class="mb-2 flex items-center justify-between gap-1">
+    <h2 class="flex min-w-0 items-center gap-2 font-semibold">
+      <Database size={14} aria-hidden="true" />
+      <span class="truncate">{t('sidebar.connections')}</span>
+    </h2>
+    <div class="flex shrink-0 items-center gap-0.5">
+      <button bind:this={importButton} type="button" class="icon-btn" aria-label={t('sidebar.importAria')}
+        title={t('sidebar.importTitle')} disabled={busy !== '' || loading} onclick={importFile}>
+        <Upload size={15} aria-hidden="true" />
+      </button>
+      <button type="button" class="icon-btn" aria-label={t('sidebar.newConnection')}
+        title={t('sidebar.newConnection')} onclick={() => (editing = blank())}>
+        <Plus size={16} aria-hidden="true" />
+      </button>
+    </div>
   </div>
   {#if errorKey || error}
-    <p role="alert" class="mb-2 break-words text-accent select-text">{errorKey ? t(errorKey) : errorMessage(error)}</p>
+    <div class="mb-2"><AlertMessage message={errorKey ? t(errorKey) : errorMessage(error)} /></div>
   {/if}
-  <input id="object-filter" class="field mb-2" type="search" placeholder={t('sidebar.filterPlaceholder')} aria-label={t('sidebar.filterAria')}
-    autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={filter} />
+  <input id="object-filter" class="field mb-2" type="search" placeholder={t('sidebar.filterPlaceholder')}
+    aria-label={t('sidebar.filterAria')} autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={filter} />
   {#if pending}
-    <div class="mb-2 rounded-lg border border-line p-2 break-words">
+    <div role="group" aria-label={t('sidebar.importConfirmLabel')} class="mb-2 rounded-lg border border-control p-2 break-words">
       <p>{t('sidebar.importConfirm', { file: pending.path.split(/[\\/]/).pop()!, name: pending.name })}</p>
-      <div class="mt-2 flex gap-2">
-        <button class="btn" onclick={() => (pending = null)}>{t('sidebar.cancel')}</button>
-        <button class="btn bg-accent text-bg" onclick={confirmImport}>{t('sidebar.run')}</button>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <button type="button" class="btn" onclick={cancelImport}>{t('sidebar.cancel')}</button>
+        <button bind:this={importRun} type="button" class="btn bg-accent text-bg" onclick={confirmImport}>{t('sidebar.run')}</button>
       </div>
     </div>
   {/if}
-  {#if notice !== null}<p role="status" class="mb-2 text-muted">{t('sidebar.importDone', { count: notice })}</p>{/if}
-  {#each profiles as p (p.id)}
-    <div class="flex items-center gap-1.5 py-1">
-      <button class="min-w-0 flex-1 truncate text-left" disabled={busy !== ''} title={t('sidebar.connect')} onclick={() => open(p)}>
-        {p.name}{busy === p.id ? '…' : ''}
-      </button>
-      {#if objects[p.id]}
-        <button title={t('sidebar.refresh')} aria-label={t('sidebar.refresh')} onclick={() => refresh(p.id)}>↻</button>
-        <button aria-label={t('sidebar.disconnect')} title={t('sidebar.disconnect')} onclick={() => shut(p.id)}><Unplug size={13} /></button>
-      {/if}
-      <button aria-label={t('sidebar.edit')} title={t('sidebar.edit')} onclick={() => { delete objects[p.id]; session.forget(p.id); editing = p; }}><Pencil size={13} /></button>
-      {#if confirming === p.id}
-        <button class="text-accent" onclick={() => remove(p.id)} onblur={() => (confirming = '')}>{t('sidebar.deleteConfirm')}</button>
-      {:else}
-        <button aria-label={t('sidebar.delete')} title={t('sidebar.delete')} onclick={() => { confirming = p.id; }}><Trash size={13} /></button>
-      {/if}
+  {#if loading}
+    <div role="status" class="grid gap-2.5">
+      <span class="sr-only">{t('sidebar.loading')}</span>
+      {#each [0, 1, 2] as i (i)}
+        <div class="grid gap-1.5">
+          <Skeleton class="h-8 w-full" />
+          <Skeleton class="h-3 w-2/3" />
+        </div>
+      {/each}
     </div>
-    {#if objects[p.id]}
-      <ul class="mb-2 border-l border-line pl-3 text-muted">
-        {#each visible(objects[p.id]) as o (`${o.schema}.${o.name}`)}
-          <li>
-            <button class="w-full truncate text-left hover:text-fg" disabled={o.kind === 'notice'}
-              onclick={() => session.openObject(p, o)}>
-              {['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}{o.kind === 'notice' ? t('sidebar.moreKeys') : o.name}{o.kind === 'view' ? t('sidebar.viewSuffix') : ''}
-            </button>
-          </li>
-        {:else}
-          <li>{filter ? t('sidebar.noMatch') : t('sidebar.noObjects')}</li>
-        {/each}
-      </ul>
-    {/if}
   {:else}
-    <p class="text-muted">{t('sidebar.empty')}</p>
-  {/each}
+    {#each profiles as p (p.id)}
+      <div class="flex flex-wrap items-center gap-1 py-1">
+        <button type="button"
+          class="flex min-h-8 min-w-28 flex-1 items-center gap-1.5 truncate rounded-lg px-1.5 text-left hover:bg-bg disabled:opacity-60 {session.current?.profile.id === p.id ? 'font-medium text-fg' : ''}"
+          disabled={busy !== ''} title={t('sidebar.connect')}
+          aria-label={busy === p.id ? t('sidebar.connecting', { name: p.name }) : t('sidebar.connectTo', { name: p.name })}
+          aria-current={session.current?.profile.id === p.id ? 'true' : undefined}
+          onclick={() => open(p)}>
+          {#if busy === p.id}<Spinner />{/if}
+          <span class="truncate">{p.name}</span>
+        </button>
+        <div class="flex shrink-0 flex-wrap items-center gap-0.5">
+          {#if objects[p.id]}
+            <button type="button" class="icon-btn" title={t('sidebar.refresh')}
+              aria-label={t('sidebar.refreshNamed', { name: p.name })} disabled={busy !== ''} onclick={() => refresh(p.id)}>
+              <RefreshCw size={14} aria-hidden="true" />
+            </button>
+            <button type="button" class="icon-btn" title={t('sidebar.disconnect')}
+              aria-label={t('sidebar.disconnectNamed', { name: p.name })} disabled={busy !== ''} onclick={() => shut(p.id)}>
+              <Unplug size={14} aria-hidden="true" />
+            </button>
+          {/if}
+          <button type="button" class="icon-btn" title={t('sidebar.edit')}
+            aria-label={t('sidebar.editNamed', { name: p.name })} disabled={busy !== ''}
+            onclick={() => { delete objects[p.id]; session.forget(p.id); editing = p; }}>
+            <Pencil size={14} aria-hidden="true" />
+          </button>
+          {#if confirming === p.id}
+            <button bind:this={confirmButton} type="button" class="btn min-h-8 border-accent px-2 text-accent"
+              aria-label={t('sidebar.deleteConfirmNamed', { name: p.name })}
+              onclick={() => remove(p.id)}
+              onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelDelete(p.id); } }}
+              onblur={() => (confirming = '')}>{t('sidebar.deleteConfirm')}</button>
+          {:else}
+            <button type="button" data-delete={p.id} class="icon-btn" title={t('sidebar.delete')}
+              aria-label={t('sidebar.deleteNamed', { name: p.name })} disabled={busy !== ''}
+              onclick={() => startDelete(p.id)}>
+              <Trash size={14} aria-hidden="true" />
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if objects[p.id]}
+        {#if visibleTree(objects[p.id]).length}
+          <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
+            onkeydown={onTreeKeydown}>
+            {#each visibleTree(objects[p.id]) as o, index (`${o.schema}.${o.name}`)}
+              <li role="none">
+                <button type="button" role="treeitem" aria-level={1} aria-selected="false"
+                  aria-posinset={index + 1} aria-setsize={visibleTree(objects[p.id]).length}
+                  class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
+                  title={objectLabel(o)} onclick={() => session.openObject(p, o)}>{objectLabel(o)}</button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <div class="mb-2 border-l border-line pl-2">
+            <EmptyState text={filter ? t('sidebar.noMatch') : t('sidebar.noObjects')} class="px-1.5 py-1" />
+          </div>
+        {/if}
+        {#if visibleNotices(objects[p.id]).length}
+          <p class="mb-2 border-l border-line pl-3 px-1.5 py-1 italic text-muted">{t('sidebar.moreKeys')}</p>
+        {/if}
+      {/if}
+    {:else}
+      <EmptyState text={t('sidebar.empty')} class="px-1 py-2" />
+    {/each}
+  {/if}
 </aside>
 
 {#if editing}

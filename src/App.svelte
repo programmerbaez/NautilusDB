@@ -5,6 +5,7 @@
   import TabBar from '$lib/components/layout/TabBar.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
   import Select from '$lib/components/ui/Select.svelte';
+  import ToastRegion from '$lib/components/ui/ToastRegion.svelte';
   import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
   import SettingsDialog from '$lib/components/layout/SettingsDialog.svelte';
   import HelpDialog from '$lib/components/layout/HelpDialog.svelte';
@@ -33,6 +34,11 @@
     return () => clearTimeout(timer);
   });
 
+  function skipToContent(event: MouseEvent) {
+    event.preventDefault();
+    document.getElementById('main-content')?.focus();
+  }
+
   function shortcuts(e: KeyboardEvent) {
     if (document.querySelector('dialog[open]')) return;
     if (e.key === 'F1') {
@@ -56,41 +62,44 @@
 
 <svelte:window onkeydowncapture={shortcuts} />
 
-<div class="grid h-full grid-rows-[40px_1fr_28px]">
-  <header data-tauri-drag-region class="flex items-center justify-between border-b border-line bg-panel pr-3 {isMac ? 'pl-20' : 'pl-3'}">
-    <strong class="pointer-events-none">NautilusDB</strong>
-    <div class="flex items-center gap-2">
-    {#if updates.update}
-      <button class="btn border-accent py-0.5 text-accent" title={t('app.updateAvailableTitle')}
-        onclick={() => (showAbout = true)}>{t('app.updateButton', { version: updates.update.version })}</button>
-    {/if}
-    <button class="btn py-0.5" title={t('app.fontSizeTitle')} onclick={() => workbench.cycleFont()}>{t('app.fontSizeButton', { size: workbench.fontSize })}</button>
-    <Select label={t('app.themeLabel')} value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
-    <button class="btn py-0.5" onclick={() => (showHelp = true)}>{t('app.help')}</button>
-    <button class="btn py-0.5" onclick={() => (showSettings = true)}>{t('app.settings')}</button>
-    <button class="btn py-0.5" onclick={() => (showAbout = true)}>{t('app.about')}</button>
+<div class="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)_auto]">
+  <a href="#main-content" class="skip-link" onclick={skipToContent}>{t('app.skipToContent')}</a>
+  <header data-tauri-drag-region
+    class="flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line bg-panel py-1 pr-3 {isMac ? 'pl-20' : 'pl-3'}">
+    <strong class="pointer-events-none shrink-0">NautilusDB</strong>
+    <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+      {#if updates.update}
+        <button type="button" class="btn border-accent py-0.5 text-accent" title={t('app.updateAvailableTitle')}
+          onclick={() => (showAbout = true)}>{t('app.updateButton', { version: updates.update.version })}</button>
+      {/if}
+      <button type="button" class="btn py-0.5" title={t('app.fontSizeTitle')}
+        onclick={() => workbench.cycleFont()}>{t('app.fontSizeButton', { size: workbench.fontSize })}</button>
+      <Select label={t('app.themeLabel')} value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
+      <button type="button" class="btn py-0.5" onclick={() => (showHelp = true)}>{t('app.help')}</button>
+      <button type="button" class="btn py-0.5" onclick={() => (showSettings = true)}>{t('app.settings')}</button>
+      <button type="button" class="btn py-0.5" onclick={() => (showAbout = true)}>{t('app.about')}</button>
     </div>
   </header>
 
-  <div class="grid min-h-0 grid-cols-[240px_1fr]">
+  <div class="grid min-h-0 min-w-0 grid-cols-[clamp(150px,30vw,240px)_minmax(0,1fr)]">
     <Sidebar />
     {#if session.current}
-      <div class="flex min-h-0 min-w-0 flex-col">
+      <div id="main-content" tabindex="-1" class="flex min-h-0 min-w-0 flex-col">
         <TabBar />
         {#key session.current}<Workspace tab={session.current} />{/key}
       </div>
     {:else}
-      <main class="grid place-content-center justify-items-center gap-3 p-6 text-center">
-      <img src={logo} alt={t('app.logoAlt')} class="size-32" />
-      <h1 class="text-lg font-semibold">NautilusDB</h1>
-      <p class="text-muted">{t('app.emptyHint')}</p>
-    </main>
+      <main id="main-content" tabindex="-1" class="grid min-w-0 place-content-center justify-items-center gap-3 p-6 text-center">
+        <img src={logo} alt={t('app.logoAlt')} class="size-32 max-w-full" />
+        <h1 class="text-lg font-semibold">NautilusDB</h1>
+        <p class="text-muted">{t('app.emptyHint')}</p>
+      </main>
     {/if}
   </div>
 
-  <footer class="flex items-center border-t border-line bg-panel px-3 text-muted">
+  <footer class="flex min-w-0 items-center border-t border-line bg-panel px-3 py-0.5 text-muted">
     {#await info then data}
-      {data ? t('app.footerVersion', { version: data.version, os: data.os }) : t('app.browserPreview')}
+      <span class="min-w-0 break-words">{data ? t('app.footerVersion', { version: data.version, os: data.os }) : t('app.browserPreview')}</span>
     {:catch}
       <span class="text-accent">{t('app.backendError')}</span>
     {/await}
@@ -108,3 +117,5 @@
 {#if showHelp}
   <HelpDialog onclose={() => (showHelp = false)} />
 {/if}
+
+<ToastRegion />

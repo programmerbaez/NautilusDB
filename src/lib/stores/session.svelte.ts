@@ -2,7 +2,10 @@ import { defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
 import { workbench } from './workbench.svelte';
 import type { ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
 
+let nextTabId = 0;
+
 export class Tab {
+  readonly id = `tab-${++nextTabId}`;
   text = $state('');
   result = $state.raw<QueryResult | null>(null);
   page = $state(0);
