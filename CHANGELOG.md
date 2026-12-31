@@ -48,6 +48,16 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Pruebas puras y Playwright de edición inline (comillas, caracteres especiales, `NULL` y binarios), inserción, eliminación confirmada, errores del backend, bloqueos por vista/sin PK/expresión/perfil de solo lectura, MongoDB y Redis; pruebas Rust de detección de claves y CRUD transaccional por motor.
 - Ayuda integrada y `README.md` actualizados con la edición de datos, atajos y límites.
 
+
+- Redis: catálogo del explorador paginado con `SCAN` y búsqueda incremental por patrón literal, sin corte fijo en 500 claves ni aviso de límite, mediante el comando `redis_scan` y el botón **Cargar más claves**.
+- Redis: visualización específica por tipo de clave (string, hash, list, set, zset y stream) en el área de resultados, con tablas de campos, índices, miembros, puntuaciones y entradas de stream, y consulta inicial adecuada al abrir una clave (`GET`, `HGETALL`, `LRANGE`, `SMEMBERS`, `ZRANGE ... WITHSCORES` o `XRANGE ... COUNT`).
+- Redis: selector **Base de datos** en la barra del editor que invoca `redis_select_database` y usa una conexión Redis separada y cacheada por base, sin ejecutar `SELECT` sobre la conexión compartida ni bloquearla.
+- Redis: detección de comandos bloqueantes (`SUBSCRIBE`, `MONITOR`, `BLPOP`, `XREAD`/`XREADGROUP` con `BLOCK`, `SELECT`, etc.) y de comandos de escritura con confirmación opcional reutilizando **Ajustes → Seguridad**, con nuevo diálogo accesible y rechazo de escrituras no confirmadas cuando la opción está activa.
+- Redis: panel de ayuda de comandos en el editor con ejemplos insertables de `GET`, `SET`, `HGETALL`, `HSET`, `LRANGE`, `LPUSH`, `SMEMBERS`, `SADD`, `ZRANGE`, `ZADD`, `XRANGE`, `XADD`, `DEL`, `INCR`, `EXPIRE`, `TYPE` y `SCAN`.
+- Redis: ampliación de comandos paginables (`XRANGE`, `XREVRANGE`, `ZREVRANGE`, `HSCAN`, `SSCAN`, `ZSCAN`) y de la detección de tipo de clave para abrir resultados en `XRANGE`, `XREVRANGE` y `ZREVRANGE`.
+- Pruebas Playwright de catálogo Redis de más de 500 claves, búsqueda incremental, visualización por tipo, selector de base, confirmación y rechazo de escrituras, ayuda del editor, y pruebas puras de parsers y comandos Redis.
+- Pruebas de integración Rust contra Redis real (`src-tauri/tests/redis_integration.rs`) para `SCAN` paginado y búsqueda con más de 500 claves, tipos de clave, escritura y edición, rechazo de comandos bloqueantes y `SELECT`, cambio de base con `SELECT` seguro y limpieza de claves; se ejecutan en el nuevo job `redis-integration` de CI con un servicio Redis 7.
+
 ### Cambiado
 
 - Paleta de ambos temas ajustada para cumplir contraste AA (texto ≥ 4.5:1, controles ≥ 3:1) y controles ampliados (32 px de alto y 24 px de objetivo táctil mínimo, separador de 24 px).
@@ -68,6 +78,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - La barra de resultados incluye la barra de edición de filas; el área de resultados mantiene una altura mínima para que la cuadrícula siga siendo desplazable en ventanas pequeñas y con zoom del 200 %.
 - El diálogo de conexión permite configurar el perfil como solo lectura.
 - `CHANGELOG.md` actualizado con la edición de datos y sus pruebas.
+- `CHANGELOG.md` actualizado con el catálogo Redis paginado, la visualización por tipo, el selector de base, la confirmación de escritura, la ayuda del editor y sus pruebas e integración con Redis real.
+- `README.md` actualizado para retirar el antiguo corte de 500 claves y documentar `SCAN` paginado, la búsqueda incremental, el selector de base, la visualización por tipo, la confirmación de comandos de escritura, los comandos bloqueantes y la ayuda del editor Redis.
 
 ### Documentación
 

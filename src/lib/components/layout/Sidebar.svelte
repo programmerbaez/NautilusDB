@@ -17,11 +17,25 @@
   import { errorMessage, t } from '$lib/i18n';
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
+  import { redisState } from '$lib/stores/redis.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, DbObject } from '$lib/types/database';
 
+  interface RedisCatalog {
+    keys: string[];
+    cursor: string;
+    hasMore: boolean;
+    search: string;
+    loading: boolean;
+  }
+
   let profiles = $state<ConnectionProfile[]>([]);
   let objects = $state<Record<string, DbObject[]>>({});
+  let redisCatalogs = $state<Record<string, RedisCatalog>>({});
+  const redisTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+  const redisTokens: Record<string, number> = {};
+  const redisSignatures: Record<string, string> = {};
+  const REDIS_PAGE = 200;
   let editing = $state<ConnectionProfile | null>(null);
   let confirming = $state('');
   let busy = $state('');
@@ -67,15 +81,110 @@
     }
   }
 
+  const initialDb = (p: ConnectionProfile) => {
+    const db = Number(p.database);
+    return Number.isInteger(db) && db >= 0 ? db : 0;
+  };
+
+  function clearRedis(id: string) {
+    clearTimeout(redisTimers[id]);
+    delete redisTimers[id];
+    redisTokens[id] = (redisTokens[id] ?? 0) + 1;
+    delete redisSignatures[id];
+    if (id in redisCatalogs) {
+      const next = { ...redisCatalogs };
+      delete next[id];
+      redisCatalogs = next;
+    }
+    redisState.reset(id);
+  }
+
+  async function fetchRedis(p: ConnectionProfile, mode: 'reset' | 'more', term: string) {
+    const search = term.trim();
+    const current = redisCatalogs[p.id];
+    if (mode === 'more' && (!current || current.loading || !current.hasMore || current.search !== search)) {
+      return;
+    }
+    const token = (redisTokens[p.id] ?? 0) + 1;
+    redisTokens[p.id] = token;
+    const cursor = mode === 'more' ? (current?.cursor ?? '0') : '0';
+    const base = mode === 'more' ? (current?.keys ?? []) : [];
+    redisCatalogs = {
+      ...redisCatalogs,
+      [p.id]: {
+        keys: base,
+        cursor,
+        hasMore: mode === 'more' ? (current?.hasMore ?? false) : true,
+        search,
+        loading: true
+      }
+    };
+    try {
+      const page = await bridge.redisScan(p.id, cursor, search || null, REDIS_PAGE);
+      if (redisTokens[p.id] !== token) return;
+      const seen = new Set(base);
+      const keys = [...base, ...page.keys.filter((key) => !seen.has(key))];
+      redisCatalogs = {
+        ...redisCatalogs,
+        [p.id]: { keys, cursor: page.cursor, hasMore: page.hasMore, search, loading: false }
+      };
+    } catch (e) {
+      if (redisTokens[p.id] !== token) return;
+      redisCatalogs = {
+        ...redisCatalogs,
+        [p.id]: {
+          keys: base,
+          cursor,
+          hasMore: false,
+          search,
+          loading: false
+        }
+      };
+      toasts.errorText(errorMessage(e));
+    }
+  }
+
+  function scheduleRedis(p: ConnectionProfile, term: string, delay: number) {
+    clearTimeout(redisTimers[p.id]);
+    redisTimers[p.id] = setTimeout(() => {
+      delete redisTimers[p.id];
+      void fetchRedis(p, 'reset', term);
+    }, delay);
+  }
+
+  $effect(() => {
+    const term = filter.trim();
+    const connected = profiles.filter((p) => p.engine === 'redis' && objects[p.id]);
+    for (const p of connected) {
+      const revision = redisState.revision(p.id);
+      const signature = `${term}\u0000${revision}`;
+      if (redisSignatures[p.id] === signature) continue;
+      redisSignatures[p.id] = signature;
+      const current = redisCatalogs[p.id];
+      scheduleRedis(p, term, current && current.search !== term ? 200 : 0);
+    }
+  });
+
   const reload = () => run('load', async () => { profiles = await bridge.listProfiles(); });
   const open = (p: ConnectionProfile) => run(p.id, async () => {
-    if (!objects[p.id]) objects[p.id] = await bridge.connect(p.id);
+    if (!objects[p.id]) {
+      objects[p.id] = await bridge.connect(p.id);
+      if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
+    }
     session.select(p);
   });
-  const refresh = (id: string) => run(id, async () => { objects[id] = await bridge.connect(id); });
+  const refresh = (id: string) => run(id, async () => {
+    const p = profiles.find((item) => item.id === id);
+    if (p?.engine === 'redis') {
+      redisState.bump(id);
+    } else {
+      objects[id] = await bridge.connect(id);
+    }
+  });
   const shut = (id: string) => run(id, async () => {
     await bridge.disconnect(id);
     delete objects[id];
+    clearRedis(id);
     if (activeObject?.id === id) activeObject = null;
     session.forget(id);
   });
@@ -95,6 +204,7 @@
   const remove = (id: string) => run(id, async () => {
     await bridge.deleteProfile(id);
     delete objects[id];
+    clearRedis(id);
     session.forget(id);
     confirming = '';
     profiles = await bridge.listProfiles();
@@ -174,12 +284,23 @@
   }
 
   const objectLabel = (o: DbObject) =>
-    `${['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
+    o.kind === 'key'
+      ? o.name
+      : `${['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
 
   const visible = (list: DbObject[]) =>
     list.filter((o) => `${o.schema}.${o.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
   const visibleTree = (list: DbObject[]) => visible(list).filter((o) => o.kind !== 'notice');
-  const visibleNotices = (list: DbObject[]) => visible(list).filter((o) => o.kind === 'notice');
+
+  function openRedisKey(p: ConnectionProfile, key: string) {
+    const object: DbObject = {
+      schema: `db${redisState.database(p.id, initialDb(p))}`,
+      name: key,
+      kind: 'key'
+    };
+    activeObject = { id: p.id, object };
+    void session.openObject(p, object);
+  }
 
   function onTreeKeydown(event: KeyboardEvent) {
     const items = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
@@ -262,7 +383,7 @@
           {/if}
           <button type="button" class="icon-btn" title={t('sidebar.edit')}
             aria-label={t('sidebar.editNamed', { name: p.name })} disabled={busy !== ''}
-            onclick={() => { delete objects[p.id]; session.forget(p.id); editing = p; }}>
+            onclick={() => { clearRedis(p.id); delete objects[p.id]; session.forget(p.id); editing = p; }}>
             <Pencil size={14} aria-hidden="true" />
           </button>
           {#if confirming === p.id}
@@ -281,7 +402,37 @@
         </div>
       </div>
       {#if objects[p.id]}
-        {#if visibleTree(objects[p.id]).length}
+        {#if p.engine === 'redis'}
+          {#if redisCatalogs[p.id]?.keys.length}
+            <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-1 border-l border-line pl-2"
+              onkeydown={onTreeKeydown}>
+              {#each redisCatalogs[p.id]?.keys ?? [] as key, index (key)}
+                <li role="none">
+                  <button type="button" role="treeitem" aria-level={1}
+                    aria-selected={activeObject?.id === p.id && activeObject.object.name === key ? 'true' : 'false'}
+                    aria-posinset={index + 1} aria-setsize={redisCatalogs[p.id]?.keys.length ?? 0}
+                    class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
+                    title={key} onclick={() => openRedisKey(p, key)}>{key}</button>
+                </li>
+              {/each}
+            </ul>
+            <div class="mb-2 flex flex-wrap items-center gap-2 border-l border-line pl-2 px-1.5">
+              <span class="text-xs text-muted">{t('sidebar.redisLoaded', { count: redisCatalogs[p.id]?.keys.length ?? 0 })}</span>
+              {#if redisCatalogs[p.id]?.hasMore}
+                <button type="button" class="btn text-xs" disabled={redisCatalogs[p.id]?.loading}
+                  onclick={() => void fetchRedis(p, 'more', filter)}>
+                  {redisCatalogs[p.id]?.loading ? t('sidebar.loadingKeys') : t('sidebar.loadMore')}
+                </button>
+              {/if}
+            </div>
+          {:else if redisCatalogs[p.id]?.loading}
+            <div role="status" class="mb-2 border-l border-line pl-2 px-1.5 py-1 text-muted">{t('sidebar.loadingKeys')}</div>
+          {:else}
+            <div class="mb-2 border-l border-line pl-2">
+              <EmptyState text={filter.trim() ? t('sidebar.noMatch') : t('sidebar.noKeys')} class="px-1.5 py-1" />
+            </div>
+          {/if}
+        {:else if visibleTree(objects[p.id]).length}
           <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
             onkeydown={onTreeKeydown}>
             {#each visibleTree(objects[p.id]) as o, index (`${o.schema}.${o.name}`)}
@@ -300,9 +451,6 @@
           <div class="mb-2 border-l border-line pl-2">
             <EmptyState text={filter ? t('sidebar.noMatch') : t('sidebar.noObjects')} class="px-1.5 py-1" />
           </div>
-        {/if}
-        {#if visibleNotices(objects[p.id]).length}
-          <p class="mb-2 border-l border-line pl-3 px-1.5 py-1 italic text-muted">{t('sidebar.moreKeys')}</p>
         {/if}
         {#if activeObject?.id === p.id && sqlEngine(p.engine)}
           <div role="group" aria-label={t('transfer.objectActions', { name: activeObject.object.name })}

@@ -197,7 +197,11 @@ pub async fn connect(
         let password = security::get(&id)?;
         let ssh_secret = security::get(&ssh_key(&id))?;
         let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
-        let objects = driver.list_objects().await?;
+        let objects = if profile.engine == Engine::Redis {
+            Vec::new()
+        } else {
+            driver.list_objects().await?
+        };
         state.active.lock().await.insert(id.clone(), driver);
         Ok(objects)
     }

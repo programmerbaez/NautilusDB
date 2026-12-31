@@ -65,11 +65,6 @@ export function mockTauri(options: MockOptions = {}) {
     { schema: 'public', name: 'order_summary', kind: 'view' },
     { schema: 'analytics', name: 'daily_revenue', kind: 'table' }
   ];
-  const redisObjects = [
-    { schema: 'db0', name: 'session:42', kind: 'key' },
-    { schema: 'db0', name: 'queue', kind: 'key' },
-    { schema: 'db0', name: 'more-keys', kind: 'notice' }
-  ];
   const mongoObjects = [{ schema: 'shop', name: 'pedidos', kind: 'collection' }];
 
   const orderColumns = [
@@ -150,9 +145,69 @@ export function mockTauri(options: MockOptions = {}) {
     { _id: 'p2', cliente: 'Luis', total: 20, estado: null }
   ];
   let mongoSeq = 2;
-  const redisStrings: Record<string, string> = { greeting: 'hola mundo', 'session:42': 'abc' };
-  const redisHashes: Record<string, Record<string, string>> = {
-    'profile:1': { nombre: 'Ana', ciudad: 'Lima' }
+
+  interface MockRedisDb {
+    strings: Record<string, string>;
+    hashes: Record<string, Record<string, string>>;
+    lists: Record<string, string[]>;
+    sets: Record<string, string[]>;
+    zsets: Record<string, Record<string, number>>;
+    streams: Record<string, [string, string[]][]>;
+  }
+
+  function emptyRedisDb(): MockRedisDb {
+    return { strings: {}, hashes: {}, lists: {}, sets: {}, zsets: {}, streams: {} };
+  }
+
+  function seedRedisDb(db: MockRedisDb, cacheCount: number) {
+    Object.assign(db.strings, { greeting: 'hola mundo', 'session:42': 'abc' });
+    db.hashes['profile:1'] = { nombre: 'Ana', ciudad: 'Lima' };
+    db.lists['queue'] = ['uno', 'dos'];
+    db.sets['tags'] = ['web', 'movil', 'api'];
+    db.zsets['ranking'] = { ana: 10, luis: 20, marta: 15 };
+    db.streams['events'] = [
+      ['1-0', ['tipo', 'pedido', 'total', '10']],
+      ['2-0', ['tipo', 'pago', 'total', '25']]
+    ];
+    for (let i = 0; i < cacheCount; i += 1) db.strings[`cache:item:${i}`] = `valor ${i}`;
+  }
+
+  const redisDbs: Record<number, MockRedisDb> = { 0: emptyRedisDb(), 1: emptyRedisDb() };
+  seedRedisDb(redisDbs[0], 520);
+  redisDbs[1].strings['entorno:dev'] = 'beta';
+  redisDbs[1].strings['db1:clave'] = 'uno';
+  redisDbs[1].sets['tags'] = ['solo-db1'];
+  let redisDbIndex = 0;
+  const currentRedis = () => redisDbs[redisDbIndex];
+  const redisKeys = (db: MockRedisDb) =>
+    [
+      ...new Set([
+        ...Object.keys(db.strings),
+        ...Object.keys(db.hashes),
+        ...Object.keys(db.lists),
+        ...Object.keys(db.sets),
+        ...Object.keys(db.zsets),
+        ...Object.keys(db.streams)
+      ])
+    ].sort();
+  const redisType = (db: MockRedisDb, key: string) => {
+    if (Object.prototype.hasOwnProperty.call(db.strings, key)) return 'string';
+    if (Object.prototype.hasOwnProperty.call(db.hashes, key)) return 'hash';
+    if (Object.prototype.hasOwnProperty.call(db.lists, key)) return 'list';
+    if (Object.prototype.hasOwnProperty.call(db.sets, key)) return 'set';
+    if (Object.prototype.hasOwnProperty.call(db.zsets, key)) return 'zset';
+    if (Object.prototype.hasOwnProperty.call(db.streams, key)) return 'stream';
+    return 'none';
+  };
+  const deleteRedisKey = (db: MockRedisDb, key: string) => {
+    let removed = false;
+    for (const bucket of [db.strings, db.hashes, db.lists, db.sets, db.zsets, db.streams]) {
+      if (Object.prototype.hasOwnProperty.call(bucket, key)) {
+        delete (bucket as Record<string, unknown>)[key];
+        removed = true;
+      }
+    }
+    return removed;
   };
 
   function ensureOrders() {
@@ -242,6 +297,47 @@ export function mockTauri(options: MockOptions = {}) {
   const wait = (name: string) =>
     delays[name] ? new Promise<void>((resolve) => setTimeout(resolve, delays[name])) : Promise.resolve();
 
+  const BLOCKING_REDIS = new Set([
+    'SUBSCRIBE', 'PSUBSCRIBE', 'SSUBSCRIBE', 'MONITOR', 'BLPOP', 'BRPOP',
+    'BZPOPMIN', 'BZPOPMAX', 'BLMOVE', 'BRPOPLPUSH', 'BLMPOP', 'BZMPOP',
+    'WAIT', 'WAITAOF', 'SELECT'
+  ]);
+
+  function splitRedisCommand(query: string): string[] {
+    const result: string[] = [];
+    let current: string | null = null;
+    let quote: string | null = null;
+    let escaped = false;
+    for (const ch of query) {
+      if (quote) {
+        if (escaped) {
+          current = (current ?? '') + ch;
+          escaped = false;
+        } else if (quote === '"' && ch === '\\') {
+          escaped = true;
+        } else if (ch === quote) {
+          quote = null;
+        } else {
+          current = (current ?? '') + ch;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current ??= '';
+      } else if (/\s/.test(ch)) {
+        if (current !== null) {
+          result.push(current);
+          current = null;
+        }
+      } else {
+        current = (current ?? '') + ch;
+      }
+    }
+    if (current !== null) result.push(current);
+    return result;
+  }
+
   async function invoke(command: string, args: Record<string, any> = {}) {
     await wait(command);
     switch (command) {
@@ -256,21 +352,89 @@ export function mockTauri(options: MockOptions = {}) {
       case 'list_profiles':
         return currentProfiles;
       case 'connect':
-        return args.id === 'ios'
+        return args.id === 'ios' || args.id === 'redis'
           ? []
-          : args.id === 'redis'
-            ? redisObjects
-            : args.id === 'mongo'
-              ? mongoObjects
-              : pgObjects;
+          : args.id === 'mongo'
+            ? mongoObjects
+            : pgObjects;
       case 'disconnect':
         return null;
       case 'default_query': {
         if (args.id === 'mongo') {
           return `{\n  "database": "shop",\n  "collection": "${args.name}"\n}`;
         }
+        if (args.id === 'redis') {
+          const key = String(args.name ?? '');
+          const type = redisType(currentRedis(), key);
+          const quoted = `"${key.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+          if (type === 'hash') return `HGETALL ${quoted}`;
+          if (type === 'list') return `LRANGE ${quoted} 0 -1`;
+          if (type === 'set') return `SMEMBERS ${quoted}`;
+          if (type === 'zset') return `ZRANGE ${quoted} 0 -1 WITHSCORES`;
+          if (type === 'stream') return `XRANGE ${quoted} - + COUNT 100`;
+          return `GET ${quoted}`;
+        }
         const prefix = ['public', 'main'].includes(args.schema) ? '' : `${args.schema}.`;
         return `SELECT * FROM ${prefix}${args.name};`;
+      }
+      case 'redis_scan': {
+        const db = currentRedis();
+        const cursorText = String(args.cursor ?? '0').trim();
+        const cursor = cursorText === '' ? 0 : Number(cursorText);
+        if (!Number.isInteger(cursor) || cursor < 0) {
+          throw {
+            code: 'invalid',
+            message: 'Cursor de SCAN no válido.',
+            action: '',
+            detail: ''
+          };
+        }
+        if (cursorText !== '' && !/^\d+$/.test(cursorText)) {
+          throw {
+            code: 'invalid',
+            message: 'Cursor de SCAN no válido.',
+            action: '',
+            detail: ''
+          };
+        }
+        const count = Math.min(1000, Math.max(1, Number(args.count ?? 200) || 200));
+        const search = String(args.search ?? '').trim().toLowerCase();
+        const matched = redisKeys(db).filter((key) =>
+          search ? key.toLowerCase().includes(search) : true
+        );
+        const keys = matched.slice(cursor, cursor + count);
+        const next = cursor + count < matched.length ? cursor + count : 0;
+        const calls = ((globalThis as any).__redisScanCalls ??= []) as Record<string, any>[];
+        calls.push({
+          id: args.id,
+          cursor: cursorText || '0',
+          search: String(args.search ?? ''),
+          count,
+          database: redisDbIndex,
+          returned: keys.length
+        });
+        return {
+          keys: clone(keys),
+          cursor: String(next),
+          hasMore: next !== 0,
+          database: redisDbIndex
+        };
+      }
+      case 'redis_select_database': {
+        const db = Number(args.db);
+        if (!Number.isInteger(db) || db < 0) {
+          throw {
+            code: 'invalid',
+            message: 'La base de Redis debe ser un número positivo.',
+            action: '',
+            detail: ''
+          };
+        }
+        redisDbIndex = db;
+        if (!redisDbs[db]) redisDbs[db] = emptyRedisDb();
+        const calls = ((globalThis as any).__redisSelectCalls ??= []) as Record<string, any>[];
+        calls.push({ id: args.id, db });
+        return null;
       }
       case 'execute_query': {
         const query = String(args.query ?? '');
@@ -311,49 +475,243 @@ export function mockTauri(options: MockOptions = {}) {
             edit: { engine: 'mongo', database: 'shop', collection: 'pedidos' }
           };
         }
-        if (/^\s*get\s+greeting\b/i.test(query)) {
-          const exists = Object.prototype.hasOwnProperty.call(redisStrings, 'greeting');
-          return {
+        const redisArgs = splitRedisCommand(query);
+        const redisName = (redisArgs[0] ?? '').toUpperCase();
+        const redisRest = redisArgs.slice(1);
+        const redisProfile = String(args.id) === 'redis';
+        const redisCommands = new Set([
+          'GET', 'SET', 'INCR', 'DECR', 'EXPIRE', 'DEL', 'UNLINK', 'HGETALL', 'HGET',
+          'HSET', 'HDEL', 'LRANGE', 'LPUSH', 'RPUSH', 'SMEMBERS', 'SADD', 'SREM',
+          'ZRANGE', 'ZADD', 'ZREM', 'XRANGE', 'XADD', 'XLEN', 'TYPE', 'PING', 'SCAN',
+          'SELECT', 'SUBSCRIBE', 'PSUBSCRIBE', 'MONITOR', 'BLPOP', 'BRPOP', 'BZPOPMIN',
+          'BZPOPMAX', 'WAIT', 'XREAD', 'XREADGROUP', 'EXISTS', 'TTL', 'STRLEN'
+        ]);
+        const isRedisQuery =
+          redisName !== '' &&
+          redisCommands.has(redisName) &&
+          (redisProfile || redisName !== 'SELECT');
+        if (isRedisQuery) {
+          const blocked =
+            BLOCKING_REDIS.has(redisName) ||
+            ((redisName === 'XREAD' || redisName === 'XREADGROUP') &&
+              redisRest.some((arg) => arg.toUpperCase() === 'BLOCK'));
+          if (blocked) {
+            throw {
+              code: 'invalid',
+              message: `${redisName} no está permitido en el editor.`,
+              action: '',
+              detail: ''
+            };
+          }
+          const db = currentRedis();
+          const key = redisRest[0] ?? '';
+          const edit = (kind: string) => ({ engine: 'redis', key, kind });
+          const documentsResult = (documents: unknown[], editValue: unknown = null) => ({
             type: 'documents',
-            documents: exists ? [redisStrings.greeting] : [],
+            documents: clone(documents),
             hasMore: false,
-            edit: { engine: 'redis', key: 'greeting', kind: exists ? 'string' : 'none' }
-          };
-        }
-        const hgetall = /^\s*hgetall\s+(.+?)\s*;?\s*$/i.exec(query);
-        if (hgetall) {
-          const key = hgetall[1].replace(/^["']|["']$/g, '');
-          const exists = Object.prototype.hasOwnProperty.call(redisHashes, key);
-          const hash = redisHashes[key] ?? {};
-          const documents = Object.entries(hash).flatMap(([field, value]) => [field, value]);
-          return {
-            type: 'documents',
-            documents,
-            hasMore: false,
-            edit: { engine: 'redis', key, kind: exists ? 'hash' : 'none' }
-          };
-        }
-        if (/^\s*lrange\b/i.test(query)) {
-          const key = String(query.trim().split(/\s+/)[1] ?? 'queue').replace(/^["']|["']$/g, '');
-          return {
-            type: 'documents',
-            documents: ['uno', 'dos'],
-            hasMore: false,
-            edit: { engine: 'redis', key, kind: 'list' }
-          };
-        }
-        if (/^\s*get\b/i.test(query)) {
-          return {
-            type: 'documents',
-            documents: [
-              {
-                key: 'session:42',
-                value: 'abc',
-                nested: { activo: true, intentos: 2, etiquetas: ['web', 'movil'] }
+            edit: editValue
+          });
+          if (redisName === 'PING') return documentsResult(['PONG']);
+          if (redisName === 'TYPE') {
+            return documentsResult([redisType(db, key)], edit(redisType(db, key)));
+          }
+          if (redisName === 'GET') {
+            if (!redisProfile && key === 'session:42') {
+              return documentsResult(
+                [
+                  {
+                    key: 'session:42',
+                    value: 'abc',
+                    nested: { activo: true, intentos: 2, etiquetas: ['web', 'movil'] }
+                  }
+                ],
+                edit('string')
+              );
+            }
+            const exists = Object.prototype.hasOwnProperty.call(db.strings, key);
+            return documentsResult(
+              exists ? [db.strings[key]] : [],
+              edit(exists ? 'string' : 'none')
+            );
+          }
+          if (redisName === 'SET') {
+            deleteRedisKey(db, key);
+            db.strings[key] = redisRest[1] ?? '';
+            return documentsResult(['OK']);
+          }
+          if (redisName === 'INCR' || redisName === 'DECR') {
+            const current = Number.parseInt(db.strings[key] ?? '0', 10) || 0;
+            const next = redisName === 'INCR' ? current + 1 : current - 1;
+            db.strings[key] = String(next);
+            return documentsResult([next]);
+          }
+          if (redisName === 'EXPIRE') {
+            return documentsResult([db.strings[key] !== undefined || redisType(db, key) !== 'none' ? 1 : 0]);
+          }
+          if (redisName === 'DEL' || redisName === 'UNLINK') {
+            let removed = 0;
+            for (const target of redisRest) if (deleteRedisKey(db, target)) removed += 1;
+            return documentsResult([removed]);
+          }
+          if (redisName === 'HGETALL') {
+            const exists = Object.prototype.hasOwnProperty.call(db.hashes, key);
+            const hash = db.hashes[key] ?? {};
+            return documentsResult(
+              Object.entries(hash).flatMap(([field, value]) => [field, value]),
+              edit(exists ? 'hash' : 'none')
+            );
+          }
+          if (redisName === 'HGET') {
+            const field = redisRest[1] ?? '';
+            const exists = Object.prototype.hasOwnProperty.call(db.hashes, key);
+            const hash = db.hashes[key] ?? {};
+            return documentsResult(
+              field in hash ? [hash[field]] : [],
+              edit(exists ? 'hash' : 'none')
+            );
+          }
+          if (redisName === 'HSET') {
+            const field = redisRest[1] ?? '';
+            if (!field) {
+              throw { code: 'invalid', message: 'Indica el campo del hash.', action: '', detail: '' };
+            }
+            db.hashes[key] = { ...(db.hashes[key] ?? {}), [field]: redisRest[2] ?? '' };
+            return documentsResult([1]);
+          }
+          if (redisName === 'HDEL') {
+            const field = redisRest[1] ?? '';
+            const hash = db.hashes[key];
+            if (!hash || !(field in hash)) return documentsResult([0]);
+            const next = { ...hash };
+            delete next[field];
+            db.hashes[key] = next;
+            return documentsResult([1]);
+          }
+          if (redisName === 'LRANGE') {
+            const exists = Object.prototype.hasOwnProperty.call(db.lists, key);
+            const list = db.lists[key] ?? [];
+            const start = Number(redisRest[1] ?? 0);
+            const stop = Number(redisRest[2] ?? -1);
+            const from = start < 0 ? Math.max(0, list.length + start) : Math.min(list.length, start);
+            const to = stop < 0 ? list.length + stop : Math.min(list.length - 1, stop);
+            const slice = from <= to && from < list.length ? list.slice(from, to + 1) : [];
+            return documentsResult(slice, edit(exists ? 'list' : 'none'));
+          }
+          if (redisName === 'LPUSH' || redisName === 'RPUSH') {
+            const values = redisRest.slice(1);
+            const list = db.lists[key] ?? [];
+            const next = redisName === 'LPUSH' ? [...values.reverse(), ...list] : [...list, ...values];
+            db.lists[key] = next;
+            return documentsResult([next.length]);
+          }
+          if (redisName === 'SMEMBERS') {
+            const exists = Object.prototype.hasOwnProperty.call(db.sets, key);
+            return documentsResult([...(db.sets[key] ?? [])], edit(exists ? 'set' : 'none'));
+          }
+          if (redisName === 'SADD') {
+            const set = new Set(db.sets[key] ?? []);
+            let added = 0;
+            for (const member of redisRest.slice(1)) {
+              if (!set.has(member)) {
+                set.add(member);
+                added += 1;
               }
-            ],
-            hasMore: false,
-            edit: { engine: 'redis', key: 'session:42', kind: 'string' }
+            }
+            db.sets[key] = [...set];
+            return documentsResult([added]);
+          }
+          if (redisName === 'SREM') {
+            const set = new Set(db.sets[key] ?? []);
+            let removed = 0;
+            for (const member of redisRest.slice(1)) {
+              if (set.delete(member)) removed += 1;
+            }
+            db.sets[key] = [...set];
+            return documentsResult([removed]);
+          }
+          if (redisName === 'ZRANGE') {
+            const exists = Object.prototype.hasOwnProperty.call(db.zsets, key);
+            const zset = db.zsets[key] ?? {};
+            const entries = Object.entries(zset).sort(
+              (a, b) => a[1] - b[1] || a[0].localeCompare(b[0])
+            );
+            const start = Number(redisRest[1] ?? 0);
+            const stop = Number(redisRest[2] ?? -1);
+            const from = start < 0 ? Math.max(0, entries.length + start) : Math.min(entries.length, start);
+            const to = stop < 0 ? entries.length + stop : Math.min(entries.length - 1, stop);
+            const slice = from <= to && from < entries.length ? entries.slice(from, to + 1) : [];
+            const withScores = redisRest.some((arg) => arg.toUpperCase() === 'WITHSCORES');
+            const documents = withScores
+              ? slice.flatMap(([member, score]) => [member, String(score)])
+              : slice.map(([member]) => member);
+            return documentsResult(documents, edit(exists ? 'zset' : 'none'));
+          }
+          if (redisName === 'ZADD') {
+            const zset = { ...(db.zsets[key] ?? {}) };
+            let added = 0;
+            for (let i = 1; i + 1 < redisRest.length; i += 2) {
+              const score = Number(redisRest[i]);
+              const member = redisRest[i + 1];
+              if (!(member in zset)) added += 1;
+              zset[member] = Number.isFinite(score) ? score : 0;
+            }
+            db.zsets[key] = zset;
+            return documentsResult([added]);
+          }
+          if (redisName === 'ZREM') {
+            const zset = { ...(db.zsets[key] ?? {}) };
+            let removed = 0;
+            for (const member of redisRest.slice(1)) {
+              if (member in zset) {
+                delete zset[member];
+                removed += 1;
+              }
+            }
+            db.zsets[key] = zset;
+            return documentsResult([removed]);
+          }
+          if (redisName === 'XRANGE') {
+            const exists = Object.prototype.hasOwnProperty.call(db.streams, key);
+            const entries = db.streams[key] ?? [];
+            let result = [...entries];
+            const countIndex = redisRest.findIndex((arg) => arg.toUpperCase() === 'COUNT');
+            if (countIndex >= 0) {
+              const limit = Number(redisRest[countIndex + 1]);
+              if (Number.isFinite(limit) && limit >= 0) result = result.slice(0, limit);
+            }
+            return documentsResult(result, edit(exists ? 'stream' : 'none'));
+          }
+          if (redisName === 'XLEN') {
+            const exists = Object.prototype.hasOwnProperty.call(db.streams, key);
+            return documentsResult([(db.streams[key] ?? []).length], edit(exists ? 'stream' : 'none'));
+          }
+          if (redisName === 'XADD') {
+            const entries = [...(db.streams[key] ?? [])];
+            let id = redisRest[1] ?? '*';
+            if (id === '*') id = `${Date.now()}-${entries.length}`;
+            entries.push([id, redisRest.slice(2)]);
+            db.streams[key] = entries;
+            return documentsResult([id]);
+          }
+          if (redisName === 'EXISTS') {
+            return documentsResult([redisType(db, key) === 'none' ? 0 : 1]);
+          }
+          if (redisName === 'STRLEN') {
+            return documentsResult([(db.strings[key] ?? '').length]);
+          }
+          if (redisName === 'TTL') {
+            return documentsResult([redisType(db, key) === 'none' ? -2 : -1]);
+          }
+          if (redisName === 'SCAN') {
+            const all = redisKeys(db);
+            return documentsResult([0, all.slice(0, 100)]);
+          }
+          throw {
+            code: 'invalid',
+            message: `Redis: ERR unknown command '${redisName}'`,
+            action: '',
+            detail: ''
           };
         }
         if (/typed/i.test(query)) {
@@ -565,6 +923,7 @@ export function mockTauri(options: MockOptions = {}) {
         ensureWritable(args.id);
         recordEdit(command, args);
         failEdit();
+        const db = currentRedis();
         const key = String(args.key ?? '');
         const action = String(args.action ?? '');
         const field = args.field ? String(args.field) : '';
@@ -573,7 +932,8 @@ export function mockTauri(options: MockOptions = {}) {
           throw { code: 'invalid', message: 'Indica la clave a editar.', action: '', detail: '' };
         }
         if (action === 'set') {
-          redisStrings[key] = cellText(value);
+          deleteRedisKey(db, key);
+          db.strings[key] = cellText(value);
           return { affected: 1 };
         }
         if (action === 'hset') {
@@ -585,29 +945,20 @@ export function mockTauri(options: MockOptions = {}) {
               detail: ''
             };
           }
-          redisHashes[key] = { ...(redisHashes[key] ?? {}), [field]: cellText(value) };
+          db.hashes[key] = { ...(db.hashes[key] ?? {}), [field]: cellText(value) };
           return { affected: 1 };
         }
         if (action === 'hdel') {
-          if (!field || !redisHashes[key] || !(field in redisHashes[key])) {
+          if (!field || !db.hashes[key] || !(field in db.hashes[key])) {
             return { affected: 0 };
           }
-          const next = { ...redisHashes[key] };
+          const next = { ...db.hashes[key] };
           delete next[field];
-          redisHashes[key] = next;
+          db.hashes[key] = next;
           return { affected: 1 };
         }
         if (action === 'del') {
-          let existed = false;
-          if (Object.prototype.hasOwnProperty.call(redisStrings, key)) {
-            delete redisStrings[key];
-            existed = true;
-          }
-          if (Object.prototype.hasOwnProperty.call(redisHashes, key)) {
-            delete redisHashes[key];
-            existed = true;
-          }
-          return { affected: existed ? 1 : 0 };
+          return { affected: deleteRedisKey(db, key) ? 1 : 0 };
         }
         throw new Error(`Acción Redis no simulada: ${action}`);
       }

@@ -5,7 +5,9 @@
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
   import DataGrid from '$lib/components/viewers/DataGrid.svelte';
   import JsonTree from '$lib/components/viewers/JsonTree.svelte';
+  import RedisValueView from '$lib/components/viewers/RedisValueView.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import ExportMenu from '$lib/components/ui/ExportMenu.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
@@ -19,6 +21,7 @@
     insertDocument as apiInsertDocument,
     insertRow as apiInsertRow,
     redisEdit as apiRedisEdit,
+    redisSelectDatabase as apiRedisSelectDatabase,
     saveExportFile,
     updateDocument as apiUpdateDocument,
     updateRow as apiUpdateRow
@@ -43,8 +46,11 @@
   } from '$lib/transfer/formats';
   import { safeFileName, saveTransferFile, transferFilterName } from '$lib/transfer/save';
   import { toasts } from '$lib/stores/toast.svelte';
+  import { redisState } from '$lib/stores/redis.svelte';
+  import { redisBlockingCommand, redisWriteCommand } from '$lib/redis/commands';
   import { workbench } from '$lib/stores/workbench.svelte';
   import DestructiveConfirmDialog from './DestructiveConfirmDialog.svelte';
+  import RedisWriteConfirmDialog from './RedisWriteConfirmDialog.svelte';
   import { destructiveKind, isSqlEngine, type DestructiveKind } from '$lib/sql/destructive';
   import type { Tab } from '$lib/stores/session.svelte';
   import type { Cell, EditValue } from '$lib/types/database';
@@ -57,6 +63,7 @@
   let exportingData = $state(false);
   let exportingHistory = $state(false);
   let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
+  let pendingRedisWrite = $state<{ query: string; command: string } | null>(null);
   let mongoDialog = $state<
     | { mode: 'insert'; database: string; collection: string; initial: string }
     | { mode: 'edit'; database: string; collection: string; documentId: string; initial: string }
@@ -91,6 +98,31 @@
   const mongoEdit = $derived(documentEdit?.engine === 'mongo' ? documentEdit : null);
   const redisTarget = $derived(documentEdit?.engine === 'redis' ? documentEdit : null);
   const canEditDocuments = $derived(!tab.profile.readOnly);
+  const initialRedisDb = (() => {
+    const db = Number(tab.profile.database);
+    return Number.isInteger(db) && db >= 0 ? db : 0;
+  })();
+  const redisDb = $derived(redisState.database(tab.profile.id, initialRedisDb));
+  const redisDbOptions = $derived.by(() => {
+    const max = Math.max(15, redisDb);
+    return Array.from({ length: max + 1 }, (_, db) => ({
+      value: db,
+      label: t('redis.databaseOption', { db })
+    }));
+  });
+
+  async function changeRedisDatabase(value: number) {
+    if (value === redisDb || tab.busy) return;
+    toasts.dismissKind('error');
+    try {
+      await apiRedisSelectDatabase(tab.profile.id, value);
+      redisState.setDatabase(tab.profile.id, value);
+      toasts.success('redis.databaseChanged', { db: value });
+      await tab.refresh();
+    } catch (error) {
+      toasts.errorText(errorMessage(error));
+    }
+  }
 
   async function updateRow(keys: EditValue[], changes: EditValue[]) {
     const target = tableResult?.edit;
@@ -256,6 +288,7 @@
   async function redisHashDelete(key: string) {
     const outcome = await apiRedisEdit(tab.profile.id, key, 'del', null, null);
     toasts.success('grid.redisRemoved', { count: outcome.affected });
+    redisState.bump(tab.profile.id);
     await tab.refresh();
   }
 
@@ -264,12 +297,33 @@
     if (!target) return;
     const outcome = await apiRedisEdit(tab.profile.id, target.key, 'del', null, null);
     toasts.success('grid.redisRemoved', { count: outcome.affected });
+    redisState.bump(tab.profile.id);
     await tab.refresh();
   }
   const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
+  async function executeRedis(query: string) {
+    await tab.run(query);
+    if (!tab.error && redisWriteCommand(query)) redisState.bump(tab.profile.id);
+  }
+
   const run = () => {
     toasts.dismissKind('error');
     const query = editor.current();
+    if (tab.profile.engine === 'redis') {
+      const blocked = redisBlockingCommand(query);
+      if (blocked) {
+        toasts.errorText(t('redis.blockedCommand', { command: blocked }));
+        return;
+      }
+      if (workbench.confirmDestructive) {
+        const command = redisWriteCommand(query);
+        if (command) {
+          pendingRedisWrite = { query, command };
+          return;
+        }
+      }
+      return executeRedis(query);
+    }
     if (workbench.confirmDestructive && isSqlEngine(tab.profile.engine)) {
       const kind = destructiveKind(query);
       if (kind) {
@@ -477,6 +531,12 @@
       {t('workspace.run')}
     </button>
     <span class="min-w-0 max-w-48 truncate text-muted">{tab.profile.name}</span>
+    {#if tab.profile.engine === 'redis'}
+      <div class="w-28">
+        <Select label={t('redis.database')} value={redisDb} options={redisDbOptions}
+          onchange={(value) => void changeRedisDatabase(value)} />
+      </div>
+    {/if}
     <button type="button" class="btn" aria-expanded={showHistory}
       aria-controls={showHistory ? 'history-panel' : undefined}
       onclick={toggleHistory}>{t('workspace.history')}</button>
@@ -587,25 +647,29 @@
           {/if}
           <div class="min-h-0 flex-1 overflow-auto p-3">
             {#key tab.result}
-              {#each tab.result.documents as document, i (i)}
-                <div class="mb-3 grid gap-2">
-                  <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
-                  {#if mongoEdit && canEditDocuments}
-                    <div class="flex flex-wrap gap-2">
-                      <button type="button" class="btn" disabled={!documentIdJson(document)}
-                        onclick={() => openMongoEdit(i, document)}>
-                        {t('grid.editDocument')}
-                      </button>
-                      <button type="button" class="btn" disabled={!documentIdJson(document)}
-                        onclick={() => openMongoDelete(document)}>
-                        {t('grid.deleteDocument')}
-                      </button>
-                    </div>
-                  {/if}
-                </div>
+              {#if tab.profile.engine === 'redis' && redisTarget}
+                <RedisValueView documents={tab.result.documents} kind={redisTarget.kind} keyName={redisTarget.key} />
               {:else}
-                <EmptyState text={t('workspace.noResults')} />
-              {/each}
+                {#each tab.result.documents as document, i (i)}
+                  <div class="mb-3 grid gap-2">
+                    <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
+                    {#if mongoEdit && canEditDocuments}
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" class="btn" disabled={!documentIdJson(document)}
+                          onclick={() => openMongoEdit(i, document)}>
+                          {t('grid.editDocument')}
+                        </button>
+                        <button type="button" class="btn" disabled={!documentIdJson(document)}
+                          onclick={() => openMongoDelete(document)}>
+                          {t('grid.deleteDocument')}
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {:else}
+                  <EmptyState text={t('workspace.noResults')} />
+                {/each}
+              {/if}
             {/key}
           </div>
         </div>
@@ -623,6 +687,16 @@
       if (query !== undefined) void tab.run(query);
     }}
     oncancel={() => (pendingRun = null)} />
+{/if}
+
+{#if pendingRedisWrite}
+  <RedisWriteConfirmDialog query={pendingRedisWrite.query} command={pendingRedisWrite.command}
+    onconfirm={() => {
+      const query = pendingRedisWrite?.query;
+      pendingRedisWrite = null;
+      if (query !== undefined) void executeRedis(query);
+    }}
+    oncancel={() => (pendingRedisWrite = null)} />
 {/if}
 
 {#if mongoDialog}

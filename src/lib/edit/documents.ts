@@ -101,3 +101,91 @@ export function redisValueCell(raw: string): Cell {
   }
   return { kind: 'text', value: raw };
 }
+
+export interface RedisZsetRow {
+  member: string;
+  score: string | null;
+}
+
+export interface RedisStreamEntry {
+  id: string;
+  fields: RedisField[];
+}
+
+function flattenDocuments(documents: unknown[]): unknown[] {
+  if (documents.length === 1 && Array.isArray(documents[0])) return documents[0];
+  return documents;
+}
+
+/** Lista ordenada: cada documento es un valor, o el primer documento contiene el arreglo. */
+export function redisListValues(documents: unknown[]): string[] {
+  return flattenDocuments(documents).map(scalarText);
+}
+
+/** Conjunto: cada documento es un miembro, o el primer documento contiene el arreglo. */
+export function redisSetMembers(documents: unknown[]): string[] {
+  return flattenDocuments(documents).map(scalarText);
+}
+
+/** ZRANGE WITHSCORES llega como miembros y puntuaciones alternos. */
+export function redisZsetRows(documents: unknown[]): RedisZsetRow[] {
+  const items = flattenDocuments(documents);
+  const numeric = (value: unknown) => {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (typeof value !== 'string' || value.trim() === '') return false;
+    return Number.isFinite(Number(value));
+  };
+  const paired =
+    items.length % 2 === 0 &&
+    items.length > 0 &&
+    items.every((item, index) => index % 2 === 0 || numeric(item));
+  if (!paired) return items.map((item) => ({ member: scalarText(item), score: null }));
+  const rows: RedisZsetRow[] = [];
+  for (let index = 0; index + 1 < items.length; index += 2) {
+    rows.push({ member: scalarText(items[index]), score: scalarText(items[index + 1]) });
+  }
+  return rows;
+}
+
+function streamEntry(raw: unknown): RedisStreamEntry | null {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const [id, fields] = raw;
+  if (!Array.isArray(fields)) return null;
+  const pairs: RedisField[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    pairs.push({ field: scalarText(fields[index]), value: scalarText(fields[index + 1]) });
+  }
+  return { id: scalarText(id), fields: pairs };
+}
+
+/** XRANGE devuelve entradas [id, [campo, valor, ...]]. */
+export function redisStreamEntries(documents: unknown[]): RedisStreamEntry[] {
+  let items = documents;
+  if (
+    items.length === 1 &&
+    Array.isArray(items[0]) &&
+    items[0].length > 0 &&
+    Array.isArray(items[0][0])
+  ) {
+    items = items[0];
+  }
+  const entries: RedisStreamEntry[] = [];
+  for (const item of items) {
+    const entry = streamEntry(item);
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+/** GET devuelve un valor escalar; objetos o arreglos se muestran como árbol JSON. */
+export function redisScalarString(documents: unknown[]): string | null {
+  const items = flattenDocuments(documents);
+  if (items.length !== 1) return null;
+  const value = items[0];
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return scalarText(value);
+  }
+  if (value === null || value === undefined) return '';
+  return null;
+}

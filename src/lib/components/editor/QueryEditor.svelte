@@ -8,11 +8,13 @@
   import { tags } from '@lezer/highlight';
   import { basicSetup, EditorView } from 'codemirror';
   import { t } from '$lib/i18n';
+  import { REDIS_HELP } from '$lib/redis/commands';
   import type { Tab } from '$lib/stores/session.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
 
   let { tab, run }: { tab: Tab; run: () => void } = $props();
   let view: EditorView | undefined;
+  let helpOpen = $state(false);
   const aria = new Compartment();
   const wrap = new Compartment();
   const indent = new Compartment();
@@ -45,6 +47,15 @@
 
   export function focus() {
     view?.focus();
+  }
+
+  function useExample(example: string) {
+    if (view) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: example } });
+      view.focus();
+    } else {
+      tab.text = example;
+    }
   }
 
   function mount(node: HTMLElement) {
@@ -99,4 +110,25 @@
   });
 </script>
 
-<div {@attach mount} class="h-full min-h-0 select-text {workbench.editorLineNumbers ? '' : 'editor-no-gutters'}"></div>
+<div class="flex h-full min-h-0 flex-col">
+  {#if tab.profile.engine === 'redis'}
+    <details bind:open={helpOpen} class="shrink-0 border-b border-line bg-panel px-2 py-1 text-xs">
+      <summary class="min-h-8 cursor-pointer py-1 select-none">
+        <span class="font-medium">{t('redis.helpTitle')}</span>
+        <span class="text-muted"> · {t('redis.helpCommands')}</span>
+      </summary>
+      <div class="grid max-h-48 gap-1 overflow-auto py-1">
+        <p class="text-muted">{t('redis.helpHint')}</p>
+        {#each REDIS_HELP as item (item.example)}
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn font-mono text-xs" onclick={() => useExample(item.example)}>
+              {item.example}
+            </button>
+            <span class="min-w-0 text-muted">{t(item.summaryKey)}</span>
+          </div>
+        {/each}
+      </div>
+    </details>
+  {/if}
+  <div {@attach mount} class="min-h-0 flex-1 select-text {workbench.editorLineNumbers ? '' : 'editor-no-gutters'}"></div>
+</div>

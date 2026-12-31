@@ -25,6 +25,15 @@ pub struct DbObject {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisScanPage {
+    pub keys: Vec<String>,
+    pub cursor: String,
+    pub has_more: bool,
+    pub database: i64,
+}
+
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
@@ -247,6 +256,21 @@ pub trait DatabaseDriver: Send + Sync {
             "Este motor no admite edición de claves Redis.".into(),
         ))
     }
+    async fn redis_scan(
+        &self,
+        _cursor: &str,
+        _search: Option<&str>,
+        _count: usize,
+    ) -> Result<RedisScanPage> {
+        Err(AppError::Invalid(
+            "Este motor no permite explorar claves Redis.".into(),
+        ))
+    }
+    async fn redis_select_database(&self, _db: i64) -> Result<()> {
+        Err(AppError::Invalid(
+            "Este motor no permite cambiar la base de Redis.".into(),
+        ))
+    }
     async fn disconnect(&self);
 }
 
@@ -385,6 +409,17 @@ impl DatabaseDriver for Tunneled {
         value: Option<&Cell>,
     ) -> Result<u64> {
         self.driver.redis_edit(key, action, field, value).await
+    }
+    async fn redis_scan(
+        &self,
+        cursor: &str,
+        search: Option<&str>,
+        count: usize,
+    ) -> Result<RedisScanPage> {
+        self.driver.redis_scan(cursor, search, count).await
+    }
+    async fn redis_select_database(&self, db: i64) -> Result<()> {
+        self.driver.redis_select_database(db).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;

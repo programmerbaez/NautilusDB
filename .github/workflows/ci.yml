@@ -19,6 +19,32 @@ jobs:
             test-results/
           retention-days: 7
           if-no-files-found: ignore
+  redis-integration:
+    runs-on: ubuntu-22.04
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      NAUTILUSDB_REDIS_TEST: 1
+      NAUTILUSDB_REDIS_HOST: 127.0.0.1
+      NAUTILUSDB_REDIS_PORT: 6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --test redis_integration -- --nocapture
   check:
     strategy:
       fail-fast: false

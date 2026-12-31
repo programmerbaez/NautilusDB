@@ -9,6 +9,7 @@ import type {
   ExportPayload,
   ImportOutcome,
   QueryResult,
+  RedisScanPage,
   TableColumn,
   UpdateInfo
 } from '$lib/types/database';
@@ -112,6 +113,14 @@ export const redisEdit = (
   field: string | null,
   value: Cell | null
 ) => invoke<EditOutcome>('redis_edit', { id, key, action, field, value });
+export const redisScan = (
+  id: string,
+  cursor = '0',
+  search: string | null = null,
+  count = 200
+) => invoke<RedisScanPage>('redis_scan', { id, cursor, search, count });
+export const redisSelectDatabase = (id: string, db: number) =>
+  invoke<void>('redis_select_database', { id, db });
 export const exportDiagnostics = (path: string | null) =>
   invoke<string>('export_diagnostics', { path });
 export const saveExportFile = (path: string, contents: string) =>

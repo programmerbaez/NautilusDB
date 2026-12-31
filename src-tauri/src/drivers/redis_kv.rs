@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use redis::{
@@ -6,8 +10,9 @@ use redis::{
     RedisConnectionInfo, Value as Reply,
 };
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
-use super::{DatabaseDriver, DbObject};
+use super::{DatabaseDriver, DbObject, RedisScanPage};
 use crate::{
     edit::DocumentEdit,
     error::{AppError, Result},
@@ -17,19 +22,41 @@ use crate::{
 };
 
 /// Comandos que se pueden repetir sin efectos para pasar de página.
-const READS: [&str; 7] = [
-    "LRANGE", "SMEMBERS", "ZRANGE", "HGETALL", "HKEYS", "HVALS", "KEYS",
+const READS: &[&str] = &[
+    "LRANGE",
+    "SMEMBERS",
+    "ZRANGE",
+    "HGETALL",
+    "HKEYS",
+    "HVALS",
+    "KEYS",
+    "XRANGE",
+    "XREVRANGE",
+    "ZREVRANGE",
+    "HSCAN",
+    "SSCAN",
+    "ZSCAN",
 ];
-const BLOCKING: [&str; 8] = [
+const BLOCKING: &[&str] = &[
     "SUBSCRIBE",
     "PSUBSCRIBE",
     "SSUBSCRIBE",
     "MONITOR",
     "BLPOP",
     "BRPOP",
+    "BZPOPMIN",
+    "BZPOPMAX",
     "BLMOVE",
+    "BRPOPLPUSH",
+    "BLMPOP",
+    "BZMPOP",
+    "WAIT",
+    "WAITAOF",
     "SELECT",
 ];
+const DEFAULT_SCAN_COUNT: usize = 200;
+const MAX_SCAN_COUNT: usize = 1000;
+const MAX_SCAN_LOOPS: usize = 100;
 
 /// Separa argumentos respetando comillas simples y dobles.
 fn split(line: &str) -> Result<Vec<String>> {
@@ -78,11 +105,65 @@ fn to_json(reply: Reply) -> Value {
     }
 }
 
-const MAX_KEYS: usize = 500;
+fn is_blocking(name: &str, args: &[String]) -> bool {
+    BLOCKING.contains(&name)
+        || (matches!(name, "XREAD" | "XREADGROUP")
+            && args.iter().any(|arg| arg.eq_ignore_ascii_case("BLOCK")))
+}
+
+fn search_pattern(term: &str) -> Option<String> {
+    let term = term.trim();
+    if term.is_empty() {
+        return None;
+    }
+    let mut escaped = String::with_capacity(term.len() + 2);
+    escaped.push('*');
+    for ch in term.chars() {
+        if matches!(ch, '\\' | '*' | '?' | '[' | ']') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push('*');
+    Some(escaped)
+}
+
+fn parse_db(text: &str) -> Result<i64> {
+    match text.trim() {
+        "" => Ok(0),
+        text => text
+            .parse::<i64>()
+            .ok()
+            .filter(|db| *db >= 0)
+            .ok_or_else(|| AppError::Invalid("La base de Redis es un número.".into())),
+    }
+}
+
+async fn open_connection(
+    address: &ConnectionAddr,
+    auth: &RedisConnectionInfo,
+    db: i64,
+) -> Result<MultiplexedConnection> {
+    let info = address
+        .clone()
+        .into_connection_info()
+        .map_err(failed)?
+        .set_redis_settings(auth.clone().set_db(db));
+    let config = AsyncConnectionConfig::new()
+        .set_connection_timeout(Some(Duration::from_secs(10)))
+        .set_response_timeout(Some(Duration::from_secs(10)));
+    Client::open(info)
+        .map_err(failed)?
+        .get_multiplexed_async_connection_with_config(&config)
+        .await
+        .map_err(failed)
+}
 
 pub struct RedisDriver {
-    connection: MultiplexedConnection,
-    db: i64,
+    address: ConnectionAddr,
+    auth: RedisConnectionInfo,
+    connections: Mutex<HashMap<i64, MultiplexedConnection>>,
+    db: AtomicI64,
 }
 
 fn failed(e: redis::RedisError) -> AppError {
@@ -91,12 +172,7 @@ fn failed(e: redis::RedisError) -> AppError {
 
 impl RedisDriver {
     pub async fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
-        let db = match profile.database.trim() {
-            "" => 0,
-            text => text
-                .parse()
-                .map_err(|_| AppError::Invalid("La base de Redis es un número.".into()))?,
-        };
+        let db = parse_db(&profile.database)?;
         let (host, port) = (profile.host.clone(), profile.port);
         let address = match profile.ssl_mode {
             SslMode::Require | SslMode::VerifyFull => ConnectionAddr::TcpTls {
@@ -107,26 +183,43 @@ impl RedisDriver {
             },
             _ => ConnectionAddr::Tcp(host, port),
         };
-        let mut auth = RedisConnectionInfo::default().set_db(db);
+        let mut auth = RedisConnectionInfo::default();
         if !profile.user.is_empty() {
             auth = auth.set_username(&profile.user);
         }
         if let Some(password) = password {
             auth = auth.set_password(password);
         }
-        let info = address
-            .into_connection_info()
-            .map_err(failed)?
-            .set_redis_settings(auth);
-        let config = AsyncConnectionConfig::new()
-            .set_connection_timeout(Some(Duration::from_secs(10)))
-            .set_response_timeout(Some(Duration::from_secs(10)));
-        let connection = Client::open(info)
-            .map_err(failed)?
-            .get_multiplexed_async_connection_with_config(&config)
-            .await
-            .map_err(failed)?;
-        Ok(Self { connection, db })
+        let connection = open_connection(&address, &auth, db).await?;
+        let mut connections = HashMap::new();
+        connections.insert(db, connection);
+        Ok(Self {
+            address,
+            auth,
+            connections: Mutex::new(connections),
+            db: AtomicI64::new(db),
+        })
+    }
+
+    fn current_db(&self) -> i64 {
+        self.db.load(Ordering::SeqCst)
+    }
+
+    async fn connection_for(&self, db: i64) -> Result<MultiplexedConnection> {
+        if let Some(connection) = self.connections.lock().await.get(&db) {
+            return Ok(connection.clone());
+        }
+        let connection = open_connection(&self.address, &self.auth, db).await?;
+        let mut connections = self.connections.lock().await;
+        let connection = connections
+            .entry(db)
+            .or_insert_with(|| connection.clone())
+            .clone();
+        Ok(connection)
+    }
+
+    async fn connection(&self) -> Result<MultiplexedConnection> {
+        self.connection_for(self.current_db()).await
     }
 }
 
@@ -137,22 +230,24 @@ impl DatabaseDriver for RedisDriver {
     }
 
     async fn ping(&self) -> Result<()> {
+        let mut connection = self.connection().await?;
         redis::cmd("PING")
-            .query_async::<()>(&mut self.connection.clone())
+            .query_async::<()>(&mut connection)
             .await
             .map_err(failed)
     }
 
-    /// Usa SCAN (nunca KEYS) y se detiene al reunir unas 500 claves.
+    /// Usa SCAN (nunca KEYS) y recorre todas las claves de la base activa.
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
-        let mut connection = self.connection.clone();
+        let schema = format!("db{}", self.current_db());
+        let mut connection = self.connection().await?;
         let mut keys = BTreeSet::new();
         let mut cursor = 0u64;
-        for _ in 0..1000 {
+        loop {
             let (next, batch): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("COUNT")
-                .arg(200)
+                .arg(DEFAULT_SCAN_COUNT)
                 .query_async(&mut connection)
                 .await
                 .map_err(failed)?;
@@ -162,26 +257,75 @@ impl DatabaseDriver for RedisDriver {
                     .map(|k| String::from_utf8_lossy(k).into_owned()),
             );
             cursor = next;
-            if cursor == 0 || keys.len() >= MAX_KEYS {
+            if cursor == 0 {
                 break;
             }
         }
-        let partial = cursor != 0 || keys.len() > MAX_KEYS;
-        let schema = format!("db{}", self.db);
-        let object = |name: String, kind: &str| DbObject {
-            schema: schema.clone(),
-            name,
-            kind: kind.into(),
-        };
-        let mut objects: Vec<_> = keys
+        Ok(keys
             .into_iter()
-            .take(MAX_KEYS)
-            .map(|k| object(k, "key"))
-            .collect();
-        if partial {
-            objects.push(object("more-keys".into(), "notice"));
+            .map(|name| DbObject {
+                schema: schema.clone(),
+                name,
+                kind: "key".into(),
+            })
+            .collect())
+    }
+
+    async fn redis_scan(
+        &self,
+        cursor: &str,
+        search: Option<&str>,
+        count: usize,
+    ) -> Result<RedisScanPage> {
+        let db = self.current_db();
+        let mut current = match cursor.trim() {
+            "" => 0,
+            text => text
+                .parse::<u64>()
+                .map_err(|_| AppError::Invalid("Cursor de SCAN no válido.".into()))?,
+        };
+        let target = count.clamp(1, MAX_SCAN_COUNT);
+        let pattern = search.and_then(search_pattern);
+        let mut connection = self.connection().await?;
+        let mut keys = BTreeSet::new();
+        let mut batches = 0usize;
+        loop {
+            let mut command = redis::cmd("SCAN");
+            command.arg(current);
+            if let Some(pattern) = &pattern {
+                command.arg("MATCH").arg(pattern);
+            }
+            command.arg("COUNT").arg(target);
+            let (next, batch): (u64, Vec<Vec<u8>>) =
+                command.query_async(&mut connection).await.map_err(failed)?;
+            keys.extend(
+                batch
+                    .iter()
+                    .map(|k| String::from_utf8_lossy(k).into_owned()),
+            );
+            current = next;
+            batches += 1;
+            if current == 0 || keys.len() >= target || batches >= MAX_SCAN_LOOPS {
+                break;
+            }
         }
-        Ok(objects)
+        Ok(RedisScanPage {
+            keys: keys.into_iter().collect(),
+            cursor: current.to_string(),
+            has_more: current != 0,
+            database: db,
+        })
+    }
+
+    async fn redis_select_database(&self, db: i64) -> Result<()> {
+        if db < 0 {
+            return Err(AppError::Invalid(
+                "La base de Redis debe ser un número positivo.".into(),
+            ));
+        }
+        self.connection_for(db).await?;
+        self.db.store(db, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn execute_query(
@@ -195,7 +339,7 @@ impl DatabaseDriver for RedisDriver {
             return Err(AppError::Invalid("Escribe un comando.".into()));
         };
         let name = name.to_uppercase();
-        if BLOCKING.contains(&name.as_str()) {
+        if is_blocking(&name, rest) {
             return Err(AppError::Invalid(format!(
                 "{name} no está permitido en el editor."
             )));
@@ -204,6 +348,7 @@ impl DatabaseDriver for RedisDriver {
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Este comando no se pagina.".into()));
         }
+        let mut connection = self.connection().await?;
         let edit = match rest.first() {
             Some(key)
                 if matches!(
@@ -216,11 +361,14 @@ impl DatabaseDriver for RedisDriver {
                         | "ZRANGE"
                         | "HKEYS"
                         | "HVALS"
+                        | "XRANGE"
+                        | "XREVRANGE"
+                        | "ZREVRANGE"
                 ) =>
             {
                 let kind: std::result::Result<String, _> = redis::cmd("TYPE")
                     .arg(key)
-                    .query_async(&mut self.connection.clone())
+                    .query_async(&mut connection)
                     .await;
                 kind.ok().map(|kind| DocumentEdit::Redis {
                     key: key.clone(),
@@ -231,7 +379,7 @@ impl DatabaseDriver for RedisDriver {
         };
         let reply: Reply = redis::cmd(&name)
             .arg(rest)
-            .query_async(&mut self.connection.clone())
+            .query_async(&mut connection)
             .await
             .map_err(failed)?;
         let mut items = match to_json(reply) {
@@ -253,9 +401,10 @@ impl DatabaseDriver for RedisDriver {
     }
 
     async fn default_query(&self, _schema: &str, name: &str) -> Result<String> {
+        let mut connection = self.connection().await?;
         let kind: String = redis::cmd("TYPE")
             .arg(name)
-            .query_async(&mut self.connection.clone())
+            .query_async(&mut connection)
             .await
             .map_err(failed)?;
         let key = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
@@ -297,13 +446,14 @@ impl DatabaseDriver for RedisDriver {
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| AppError::Invalid("Indica el campo del hash.".into()))
         };
+        let mut connection = self.connection().await?;
         match action {
             "set" => {
                 let bytes = value_bytes()?;
                 let _: Reply = redis::cmd("SET")
                     .arg(key)
                     .arg(bytes)
-                    .query_async(&mut self.connection.clone())
+                    .query_async(&mut connection)
                     .await
                     .map_err(failed)?;
                 Ok(1)
@@ -315,7 +465,7 @@ impl DatabaseDriver for RedisDriver {
                     .arg(key)
                     .arg(field)
                     .arg(bytes)
-                    .query_async(&mut self.connection.clone())
+                    .query_async(&mut connection)
                     .await
                     .map_err(failed)?;
                 Ok(1)
@@ -325,7 +475,7 @@ impl DatabaseDriver for RedisDriver {
                 let removed: i64 = redis::cmd("HDEL")
                     .arg(key)
                     .arg(field)
-                    .query_async(&mut self.connection.clone())
+                    .query_async(&mut connection)
                     .await
                     .map_err(failed)?;
                 Ok(removed.max(0) as u64)
@@ -333,7 +483,7 @@ impl DatabaseDriver for RedisDriver {
             "del" => {
                 let removed: i64 = redis::cmd("DEL")
                     .arg(key)
-                    .query_async(&mut self.connection.clone())
+                    .query_async(&mut connection)
                     .await
                     .map_err(failed)?;
                 Ok(removed.max(0) as u64)
@@ -344,7 +494,9 @@ impl DatabaseDriver for RedisDriver {
         }
     }
 
-    async fn disconnect(&self) {}
+    async fn disconnect(&self) {
+        self.connections.lock().await.clear();
+    }
 }
 
 #[cfg(test)]
@@ -359,5 +511,44 @@ mod tests {
         );
         assert_eq!(to_json(Reply::BulkString(b"hola".to_vec())), json!("hola"));
         assert_eq!(to_json(Reply::Nil), Value::Null);
+    }
+
+    #[test]
+    fn escapa_el_patron_de_busqueda_para_scan() {
+        assert_eq!(search_pattern(""), None);
+        assert_eq!(search_pattern("  "), None);
+        assert_eq!(search_pattern("foo"), Some("*foo*".into()));
+        assert_eq!(search_pattern("a*b?["), Some("*a\\*b\\?\\[*".into()));
+    }
+
+    #[test]
+    fn detecta_comandos_bloqueantes() {
+        assert!(is_blocking("SELECT", &[]));
+        assert!(is_blocking("BLPOP", &["queue".into(), "0".into()]));
+        assert!(is_blocking(
+            "XREAD",
+            &[
+                "BLOCK".into(),
+                "0".into(),
+                "STREAMS".into(),
+                "s".into(),
+                "$".into()
+            ]
+        ));
+        assert!(is_blocking("WAIT", &["1".into(), "100".into()]));
+        assert!(!is_blocking(
+            "XREAD",
+            &["STREAMS".into(), "s".into(), "$".into()]
+        ));
+        assert!(!is_blocking("GET", &["key".into()]));
+        assert!(!is_blocking("SET", &["key".into(), "value".into()]));
+    }
+
+    #[test]
+    fn valida_la_base_de_redis() {
+        assert_eq!(parse_db("").unwrap(), 0);
+        assert_eq!(parse_db("3").unwrap(), 3);
+        assert!(parse_db("-1").is_err());
+        assert!(parse_db("abc").is_err());
     }
 }

@@ -37,6 +37,13 @@ export interface DbObject {
   kind: 'table' | 'view' | 'collection' | 'key' | 'notice';
 }
 
+export interface RedisScanPage {
+  keys: string[];
+  cursor: string;
+  hasMore: boolean;
+  database: number;
+}
+
 export interface SshConfig {
   host: string;
   port: number;

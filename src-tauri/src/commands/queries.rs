@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::{
     diagnostics,
-    drivers::DatabaseDriver,
+    drivers::{DatabaseDriver, RedisScanPage},
     edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
@@ -163,6 +163,29 @@ pub async fn default_query(
         }
     }
     result
+}
+
+#[tauri::command]
+pub async fn redis_scan(
+    state: State<'_, AppState>,
+    id: String,
+    cursor: Option<String>,
+    search: Option<String>,
+    count: Option<usize>,
+) -> Result<RedisScanPage> {
+    driver(&state, &id)
+        .await?
+        .redis_scan(
+            cursor.as_deref().unwrap_or("0"),
+            search.as_deref(),
+            count.unwrap_or(200),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn redis_select_database(state: State<'_, AppState>, id: String, db: i64) -> Result<()> {
+    driver(&state, &id).await?.redis_select_database(db).await
 }
 
 const MAX_SCRIPT: u64 = 50 * 1024 * 1024;
