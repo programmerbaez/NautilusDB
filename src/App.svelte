@@ -8,6 +8,9 @@
   import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
   import { getAppInfo } from '$lib/services/tauri-bridge';
   import { theme, type ThemePreference } from '$lib/stores/theme.svelte';
+  import { updates } from '$lib/stores/updates.svelte';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { onMount } from 'svelte';
   import logo from './lib/logo.png';
 
   const themes: { value: ThemePreference; label: string }[] = [
@@ -18,6 +21,12 @@
   const info = getAppInfo();
   const isMac = navigator.userAgent.includes('Mac');
   let showAbout = $state(false);
+
+  onMount(() => {
+    if (!isTauri()) return;
+    const timer = setTimeout(() => updates.check({ silent: true }), 2500);
+    return () => clearTimeout(timer);
+  });
 
   function shortcuts(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
@@ -39,6 +48,10 @@
   <header data-tauri-drag-region class="flex items-center justify-between border-b border-line bg-panel pr-3 {isMac ? 'pl-20' : 'pl-3'}">
     <strong class="pointer-events-none">NautilusDB</strong>
     <div class="flex items-center gap-2">
+    {#if updates.update}
+      <button class="btn border-accent py-0.5 text-accent" title="Hay una actualización disponible"
+        onclick={() => (showAbout = true)}>Actualización v{updates.update.version}</button>
+    {/if}
     <button class="btn py-0.5" title="Cambiar tamaño de letra del editor" onclick={() => workbench.cycleFont()}>Aa {workbench.fontSize}</button>
     <Select label="Tema" value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
     <button class="btn py-0.5" onclick={() => (showAbout = true)}>Acerca de</button>

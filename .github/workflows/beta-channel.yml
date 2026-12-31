@@ -1,0 +1,32 @@
+name: Canal beta
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    if: github.event.release.prerelease == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar latest.json del prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p beta-assets
+          gh release download "${{ github.event.release.tag_name }}" --pattern latest.json --dir beta-assets
+          test -s beta-assets/latest.json
+      - name: Actualizar manifiesto rodante del canal beta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view beta >/dev/null 2>&1; then
+            gh release create beta --prerelease --title "Canal beta" \
+              --notes "Manifiesto rodante del canal beta de NautilusDB. Se actualiza al publicar un prerelease; no instalar este release directamente."
+          fi
+          gh release upload beta beta-assets/latest.json --clobber
+          echo "Canal beta actualizado desde ${{ github.event.release.tag_name }}."

@@ -16,8 +16,37 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb
       - run: npm ci
       - run: npm run check
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Compilar binario para smoke test
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+      - name: Smoke test del binario (versión y arranque)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          cargo=$(sed -n '/^\[package\]/,/^\[/p' src-tauri/Cargo.toml | sed -n 's/^version *= *"\(.*\)"/\1/p')
+          if [ "$version" != "$pkg" ] || [ "$version" != "$cargo" ]; then
+            echo "::error title=Versiones incoherentes::tauri.conf.json=$version package.json=$pkg Cargo.toml=$cargo"
+            exit 1
+          fi
+          bin="src-tauri/target/debug/nautilusdb"
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$bin.exe"; fi
+          reported=$("./$bin" --version)
+          echo "Salida de --version: $reported"
+          if [ "$reported" != "NautilusDB $version" ]; then
+            echo "::error title=Versión incorrecta::Se esperaba 'NautilusDB $version' y se obtuvo '$reported'."
+            exit 1
+          fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            NAUTILUSDB_SMOKE_TEST=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+              xvfb-run -a "./$bin"
+          else
+            NAUTILUSDB_SMOKE_TEST=1 "./$bin"
+          fi
+          echo "Smoke test correcto: el binario arrancó con la versión $version."

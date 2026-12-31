@@ -4,7 +4,12 @@ pub mod queries;
 use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::{diagnostics, error::Result, log_event};
+use crate::{
+    diagnostics,
+    error::Result,
+    log_event,
+    updater::{self, UpdateInfo},
+};
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -25,4 +30,14 @@ pub fn export_diagnostics(app: AppHandle, path: Option<String>) -> Result<String
         Err(error) => diagnostics::record_error("export_diagnostics", error),
     }
     result
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle, channel: Option<String>) -> Result<Option<UpdateInfo>> {
+    updater::check(&app, channel.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle, channel: Option<String>) -> Result<()> {
+    updater::install(app, channel).await
 }

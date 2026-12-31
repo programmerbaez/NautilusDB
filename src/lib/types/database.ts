@@ -5,6 +5,14 @@ export interface AppInfo {
   os: string;
 }
 
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  date: string | null;
+  body: string | null;
+  channel: 'stable' | 'beta';
+}
+
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-full';
 
 export interface ConnectionProfile {

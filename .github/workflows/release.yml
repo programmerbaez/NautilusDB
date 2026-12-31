@@ -6,6 +6,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build:
     strategy:
@@ -13,12 +17,15 @@ jobs:
       matrix:
         include:
           - os: macos-latest
+            label: macos
             args: --target universal-apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - os: ubuntu-22.04
+            label: linux
             args: ''
             targets: ''
           - os: windows-latest
+            label: windows
             args: ''
             targets: ''
     runs-on: ${{ matrix.os }}
@@ -26,24 +33,150 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: '${{ matrix.targets }}' }
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf
-      - name: La etiqueta coincide con la versión
-        shell: bash
-        run: test "v$(node -p "require('./src-tauri/tauri.conf.json').version")" = "$GITHUB_REF_NAME"
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev patchelf rpm
+      - name: Verificar versión, etiqueta y configuración del actualizador
+        run: node scripts/release.mjs check
       - run: npm ci
       - run: npm run check
-      - uses: tauri-apps/tauri-action@v1
+      - name: Comprobar clave de firma de actualizaciones
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error title=Secreto faltante::Falta TAURI_SIGNING_PRIVATE_KEY. Genera la clave con 'npm run tauri signer generate -- -w ~/.tauri/nautilusdb.key', guarda el contenido como secreto TAURI_SIGNING_PRIVATE_KEY y su contraseña (si existe) como TAURI_SIGNING_PRIVATE_KEY_PASSWORD."
+            exit 1
+          fi
+          echo "Clave de firma de actualizaciones presente."
+      - name: Preparar firma macOS
+        id: sign_macos
+        if: matrix.label == 'macos'
+        shell: bash
+        env:
+          BASE_ARGS: ${{ matrix.args }}
+          ALLOW_UNSIGNED: ${{ vars.ALLOW_UNSIGNED_RELEASE }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: bash scripts/ci/macos-signing.sh
+      - name: Preparar firma Windows
+        id: sign_windows
+        if: matrix.label == 'windows'
+        shell: pwsh
+        env:
+          BASE_ARGS: ${{ matrix.args }}
+          ALLOW_UNSIGNED: ${{ vars.ALLOW_UNSIGNED_RELEASE }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $missing = @()
+          if (-not $env:WINDOWS_CERTIFICATE) { $missing += 'WINDOWS_CERTIFICATE' }
+          if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) { $missing += 'WINDOWS_CERTIFICATE_PASSWORD' }
+          if ($missing.Count -gt 0) {
+            if ($env:ALLOW_UNSIGNED -eq 'true') {
+              Write-Host "::warning title=Firma Windows omitida::Faltan secretos ($($missing -join ', ')); se publicara sin firmar porque ALLOW_UNSIGNED_RELEASE=true."
+              "args=$env:BASE_ARGS" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              exit 0
+            }
+            Write-Host "::error title=Secretos de firma Windows faltantes::Faltan: $($missing -join ', '). Configura los secretos en Settings > Secrets and variables > Actions, o define la variable ALLOW_UNSIGNED_RELEASE=true para publicar sin firmar."
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path certificate | Out-Null
+          [IO.File]::WriteAllBytes("$PWD/certificate/certificate.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $secure = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          Import-PfxCertificate -FilePath certificate/certificate.pfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure | Out-Null
+          $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.HasPrivateKey } | Sort-Object NotAfter -Descending | Select-Object -First 1
+          if (-not $cert) {
+            Write-Host "::error title=Certificado Windows invalido::No se pudo importar el certificado PFX."
+            exit 1
+          }
+          $thumbprint = $cert.Thumbprint
+          Write-Host "Certificado Windows importado: $thumbprint"
+          $config = @{ bundle = @{ windows = @{ certificateThumbprint = $thumbprint; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } | ConvertTo-Json -Depth 5 -Compress
+          Set-Content -Path src-tauri/tauri.signing.windows.json -Value $config -Encoding utf8
+          "args=$env:BASE_ARGS --config src-tauri/tauri.signing.windows.json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Preparar build Linux
+        id: sign_linux
+        if: matrix.label == 'linux'
+        shell: bash
+        run: echo "args=${BASE_ARGS:-}" >> "$GITHUB_OUTPUT"
+        env:
+          BASE_ARGS: ${{ matrix.args }}
+      - name: Generar notas de la versión
+        id: notes
+        shell: bash
+        run: |
+          node scripts/release.mjs notes > release-notes.md
+          delimiter="NOTAS_EOF_$RANDOM"
+          {
+            echo "body<<$delimiter"
+            cat release-notes.md
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+          cat release-notes.md
+      - name: Compilar y crear borrador de release
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: NautilusDB ${{ github.ref_name }}
-          releaseBody: Consulta el README para las instrucciones de instalación.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
-          prerelease: true
-          args: ${{ matrix.args }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          args: ${{ steps.sign_macos.outputs.args }}${{ steps.sign_windows.outputs.args }}${{ steps.sign_linux.outputs.args }}
+      - name: Verificar artefactos y subir checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ci/verify-artifacts.mjs
+
+  audit:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar borrador, notas y artefactos
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          printf '%s\n' "$assets"
+          check() {
+            if ! printf '%s\n' "$assets" | grep -Eq -- "$1"; then
+              echo "::error title=Release incompleto::Falta un artefacto que coincide con '$1' en el borrador $tag."
+              exit 1
+            fi
+          }
+          check '^latest\.json$'
+          check '\.AppImage$'
+          check '\.AppImage\.sig$'
+          check '\.deb$'
+          check '\.rpm$'
+          check '\.dmg$'
+          check '\.app\.tar\.gz$'
+          check '\.app\.tar\.gz\.sig$'
+          check '-setup\.exe$'
+          check '-setup\.exe\.sig$'
+          check '\.msi$'
+          check '\.msi\.sig$'
+          check '^SHA256SUMS-linux\.txt$'
+          check '^SHA256SUMS-macos\.txt$'
+          check '^SHA256SUMS-windows\.txt$'
+          echo "Borrador $tag verificado con notas, latest.json, firmas y checksums."

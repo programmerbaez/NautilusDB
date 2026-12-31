@@ -12,6 +12,7 @@ pub enum ErrorCode {
     Invalid,
     Keyring,
     Storage,
+    Update,
 }
 
 impl ErrorCode {
@@ -26,6 +27,7 @@ impl ErrorCode {
             Self::Invalid => "invalid",
             Self::Keyring => "keyring",
             Self::Storage => "storage",
+            Self::Update => "update",
         }
     }
 
@@ -55,6 +57,9 @@ impl ErrorCode {
             Self::Storage => {
                 Some("Revisa los permisos de la carpeta de configuración de la aplicación.")
             }
+            Self::Update => Some(
+                "Comprueba tu conexión a Internet y que el canal elegido tenga una versión publicada; vuelve a intentarlo en unos minutos.",
+            ),
         }
     }
 
@@ -69,6 +74,7 @@ impl ErrorCode {
             Self::Invalid => "",
             Self::Keyring => "Error del llavero del sistema",
             Self::Storage => "Error de almacenamiento de perfiles",
+            Self::Update => "Error al actualizar la aplicación",
         }
     }
 }
@@ -82,6 +88,7 @@ pub enum AppError {
     Ssh(String),
     Storage(String),
     Timeout(String),
+    Update(String),
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -108,6 +115,7 @@ impl AppError {
             Self::Ssh(_) => ErrorCode::Ssh,
             Self::Storage(_) => ErrorCode::Storage,
             Self::Timeout(_) => ErrorCode::Timeout,
+            Self::Update(_) => ErrorCode::Update,
         }
     }
 
@@ -125,7 +133,8 @@ impl std::fmt::Display for AppError {
             Self::Driver(message)
             | Self::Ssh(message)
             | Self::Storage(message)
-            | Self::Timeout(message) => message.clone(),
+            | Self::Timeout(message)
+            | Self::Update(message) => message.clone(),
         };
         let code = self.code();
         if code == ErrorCode::Invalid {
@@ -265,6 +274,10 @@ mod tests {
             ErrorCode::Driver
         );
         assert_eq!(AppError::Invalid("Falta el host.".into()).code(), ErrorCode::Invalid);
+        assert_eq!(
+            AppError::Update("firma inválida".into()).code(),
+            ErrorCode::Update
+        );
     }
 
     #[test]

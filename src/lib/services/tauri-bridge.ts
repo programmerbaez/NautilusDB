@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { AppInfo, ConnectionProfile, DbObject, QueryResult } from '$lib/types/database';
+import type { AppInfo, ConnectionProfile, DbObject, QueryResult, UpdateInfo } from '$lib/types/database';
 
 /** Devuelve null cuando la interfaz corre en un navegador (npm run dev). */
 export async function getAppInfo(): Promise<AppInfo | null> {
@@ -29,6 +29,10 @@ export const defaultQuery = (id: string, schema: string, name: string) =>
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });
 export const exportDiagnostics = (path: string | null) =>
   invoke<string>('export_diagnostics', { path });
+export const checkUpdate = (channel: 'stable' | 'beta') =>
+  isTauri() ? invoke<UpdateInfo | null>('check_update', { channel }) : Promise.resolve(null);
+export const installUpdate = (channel: 'stable' | 'beta') =>
+  invoke<void>('install_update', { channel });
 
 export interface AppErrorInfo {
   code: string;

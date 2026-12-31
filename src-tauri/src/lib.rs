@@ -8,6 +8,7 @@ mod query;
 mod security;
 mod ssh;
 mod state;
+mod updater;
 
 use tauri::Manager;
 
@@ -19,6 +20,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             if let Ok(dir) = app.path().app_config_dir() {
                 logging::init(&dir);
             }
@@ -29,12 +33,18 @@ pub fn run() {
                 "os" => std::env::consts::OS,
                 "arch" => std::env::consts::ARCH,
             );
+            if std::env::var_os("NAUTILUSDB_SMOKE_TEST").is_some() {
+                println!("nautilusdb smoke ok v{}", env!("CARGO_PKG_VERSION"));
+                app.handle().exit(0);
+            }
             Ok(())
         })
         .manage(state::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::export_diagnostics,
+            commands::check_update,
+            commands::install_update,
             connections::list_profiles,
             connections::save_profile,
             connections::delete_profile,
