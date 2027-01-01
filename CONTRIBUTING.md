@@ -44,7 +44,8 @@ Puesta en marcha:
 - `src/lib/i18n/catalog.ts`: catálogo de textos de interfaz, ayuda estructurada, títulos/acciones de error por código y traducción de mensajes del backend.
 - `src/lib/i18n/errors.ts`: interpretación de errores de Tauri y localización por código estable.
 - `src/lib/stores/`: estado con runes de Svelte 5 (`locale`, `theme`, `session`, `workbench`, `updates`, `toast`).
-- `tests/`: pruebas Playwright de accesibilidad (axe), teclado y maquetación, con backend Tauri simulado en `tests/mock-tauri.ts`.
+- `tests/`: pruebas Playwright de accesibilidad (axe), teclado, maquetación y flujos críticos, con backend Tauri simulado en `tests/mock-tauri.ts`.
+- `src/**/*.test.ts` y `src/test/setup.ts`: pruebas unitarias con Vitest y `@testing-library/svelte` sobre jsdom para stores, puente Tauri, errores y componentes.
 - `src/lib/services/tauri-bridge.ts`: envoltorios tipados de los comandos Tauri.
 - `src-tauri/src/commands/`: comandos de conexiones, consultas, información de la app, diagnóstico y actualizaciones.
 - `src-tauri/src/drivers/`: implementaciones PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis.
@@ -105,7 +106,8 @@ Ejecuta antes de enviar un cambio:
 | --- | --- |
 | Tipos y Svelte | `npm run check` |
 | Compilación del frontend | `npm run build` |
-| Pruebas de accesibilidad, teclado y maquetación | `npm run test:a11y` |
+| Pruebas unitarias (Vitest/Testing Library) | `npm test` |
+| Pruebas de accesibilidad, teclado, maquetación y flujos críticos | `npm run test:e2e` |
 | Formato Rust (como CI) | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` |
 | Clippy (como CI) | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
 | Pruebas Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
@@ -121,9 +123,15 @@ En Windows el binario es `src-tauri/target/debug/nautilusdb.exe`. En Linux, el s
     NAUTILUSDB_SMOKE_TEST=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
       xvfb-run -a ./src-tauri/target/debug/nautilusdb
 
+### Pruebas unitarias
+
+`npm test` ejecuta Vitest en modo no interactivo con jsdom, `@testing-library/svelte` y `@testing-library/jest-dom` (configuración en `vitest.config.ts` y polyfills de jsdom en `src/test/setup.ts`). Cubre `session.svelte.ts` (pestañas, `openObject`, `forget`, ejecución y paginación), `workbench.svelte.ts` (historial, límite 200, redacción de secretos, retención y preferencias de tamaño/divisor), `theme.svelte.ts`, `tauri-bridge.ts` (mapeo de comandos y fallback fuera de Tauri), `errors.ts` (`parseError`, `errorMessage`) y los componentes `DataGrid`, `JsonTree` y `Select`. `npm run test:unit:watch` inicia Vitest en modo vigilancia.
+
 ### Pruebas de interfaz
 
-`npm run test:a11y` compila la app, la sirve con `vite preview` en `http://127.0.0.1:4173` y ejecuta Playwright:
+`npm run test:e2e` compila la app, la sirve con `vite preview` en `http://127.0.0.1:4173` y ejecuta Playwright con `--workers=2`:
+
+- `tests/critical-flows.spec.ts`: flujos críticos de extremo a extremo (crear conexión, conectar, ejecutar consulta, paginar, importar SQL y cerrar pestaña) con IPC simulado y bloqueo de peticiones externas.
 
 - `tests/a11y.spec.ts`: análisis axe (etiquetas `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) sobre inicio, área de trabajo, documentos JSON, error de consulta, diálogos, carga, toast y selector abierto, en tema claro y oscuro. Debe quedar sin violaciones.
 - `tests/interaction.spec.ts`: navegación por teclado del enlace de salto, editor, árbol, pestañas, cuadrícula virtualizada, separador, historial, diálogos y selectores, con comprobaciones de foco.
@@ -146,7 +154,7 @@ La primera vez ejecuta `npx playwright install chromium` (en CI se usa `--with-d
 
 `src-tauri/tests/ssh_integration.rs` valida el túnel contra un servidor SSH efímero: host conocido con contraseña, clave privada y `ssh-agent`; host desconocido que pide la huella SHA256 y solo escribe `known_hosts` tras confirmarla (y rechaza una huella que no coincide); clave de host cambiada rechazada sin modificar `known_hosts`; y recuperación del túnel tras un corte con proxy TCP más fallo claro cuando deja de poder reconectarse. Requiere `NAUTILUSDB_SSH_TEST=1`, `ssh-keygen`, `ssh-keyscan`, `ssh-agent`/`ssh-add` y un servidor SSH escuchando en `NAUTILUSDB_SSH_HOST:NAUTILUSDB_SSH_PORT` (por defecto `127.0.0.1:2222`), usuario `NAUTILUSDB_SSH_USER` (por defecto `nautilus`) con contraseña `NAUTILUSDB_SSH_PASSWORD` (por defecto `nautilus-pass`) y la clave pública de `NAUTILUSDB_SSH_KEY` (por defecto `ssh-it/client_ed25519`) autorizada; `NAUTILUSDB_SSH_KNOWN_HOSTS` apunta al `known_hosts` del servidor (por defecto `ssh-it/known_hosts`) y `NAUTILUSDB_SSH_TARGET_HOST` al host del eco TCP destino. El script `scripts/ci/ssh-keys.sh DIRECTORIO` genera la clave ed25519 efímera del cliente y el job `ssh-integration` de CI levanta `lscr.io/linuxserver/openssh-server`, crea `known_hosts` con `ssh-keyscan` y ejecuta `cargo test --test ssh_integration -- --nocapture --test-threads=1`. Sin `NAUTILUSDB_SSH_TEST=1` las pruebas se omiten.
 
-CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu los jobs `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto), `ssh-integration` (servidor OpenSSH efímero en contenedor y `cargo test --test ssh_integration`), `tls-integration` (certificados OpenSSL, contenedores PostgreSQL, MariaDB, MongoDB y Redis y `cargo test --test tls_integration`), `multidb-integration` (contenedores PostgreSQL 16 y MariaDB 11 con dos bases cada uno y `cargo test --test multi_database_integration`), `redis-integration` y `mongodb-integration`, y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, `cargo fmt --check`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`. El job `audit` ejecuta `npm audit --audit-level=low` y `cargo audit` para fallar ante vulnerabilidades conocidas. Todos los jobs Rust usan `Swatinem/rust-cache` para cachear Cargo y los jobs de Node usan la caché de `actions/setup-node`; el job de auditoría también cachea el binario de `cargo-audit`.
+CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu los jobs `a11y` (`npm ci`, `npm test`, instalación de Chromium y `npm run test:e2e`, subiendo informes como artefacto), `ssh-integration` (servidor OpenSSH efímero en contenedor y `cargo test --test ssh_integration`), `tls-integration` (certificados OpenSSL, contenedores PostgreSQL, MariaDB, MongoDB y Redis y `cargo test --test tls_integration`), `multidb-integration` (contenedores PostgreSQL 16 y MariaDB 11 con dos bases cada uno y `cargo test --test multi_database_integration`), `redis-integration` y `mongodb-integration`, y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm test`, `npm run check`, `npm run build`, `cargo fmt --check`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`. El job `audit` ejecuta `npm audit --audit-level=low` y `cargo audit` para fallar ante vulnerabilidades conocidas. Todos los jobs Rust usan `Swatinem/rust-cache` para cachear Cargo y los jobs de Node usan la caché de `actions/setup-node`; el job de auditoría también cachea el binario de `cargo-audit`.
 
 ### Comprobación manual recomendada
 

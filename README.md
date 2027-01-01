@@ -141,14 +141,15 @@ Requisitos y comandos básicos: consulta [CONTRIBUTING.md](CONTRIBUTING.md).
     npm install
     npm run tauri dev
     npm run check
-    npm run test:a11y
+    npm test
+    npm run test:e2e
     cargo test --manifest-path src-tauri/Cargo.toml
     cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
     cargo run --manifest-path src-tauri/Cargo.toml --release --example bench_pagination -- sqlite
 
 El benchmark de paginación con 1M de filas admite `sqlite`, `postgres`, `mysql` o `all`; las variables de conexión y los resultados medidos están en [docs/pagination-benchmark.md](docs/pagination-benchmark.md).
 
-Las pruebas de interfaz usan Playwright con Chromium y `@axe-core/playwright`; la primera vez instala el navegador con `npx playwright install chromium`. En macOS también se puede usar un navegador Chromium instalado indicando `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. CI las ejecuta en el job `a11y` y publica el informe como artefacto.
+Las pruebas unitarias usan Vitest con `@testing-library/svelte` sobre jsdom y cubren los stores (`session`, `workbench`, `theme`), el puente Tauri, los mensajes de error y los componentes principales (`DataGrid`, `JsonTree`, `Select`); se ejecutan con `npm test`. Las pruebas de interfaz usan Playwright con Chromium y `@axe-core/playwright`, incluidos los flujos críticos con IPC simulado y sin red externa; se ejecutan con `npm run test:e2e`. La primera vez instala el navegador con `npx playwright install chromium`. En macOS también se puede usar un navegador Chromium instalado indicando `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. CI ejecuta `npm test` en el job `check` y `npm test` junto con `npm run test:e2e` en el job `a11y`, donde publica el informe como artefacto.
 
 El binario admite `--version` y la variable `NAUTILUSDB_SMOKE_TEST=1` (arranca y sale con código 0) para el smoke test de CI.
 

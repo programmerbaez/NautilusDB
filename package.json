@@ -12,7 +12,11 @@
     "release:notes": "node scripts/release.mjs notes",
     "tauri": "tauri",
     "preview": "vite preview",
-    "test:a11y": "playwright test"
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:e2e": "playwright test --workers=2",
+    "test:a11y": "playwright test --workers=2"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -36,10 +40,14 @@
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/svelte": "^5.4.2",
+    "jsdom": "^27.4.0",
     "svelte": "^5.63.1",
     "svelte-check": "^4.8.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

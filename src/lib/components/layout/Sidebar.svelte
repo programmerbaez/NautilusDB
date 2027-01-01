@@ -851,7 +851,7 @@
   function confirmImport() {
     const { path, id } = pending!;
     pending = null;
-    run(id, async () => {
+    void run(id, async () => {
       try {
         const affected = await bridge.importSql(id, path);
         toasts.success('sidebar.importDone', { count: affected });
@@ -862,9 +862,10 @@
           objects[id] = await bridge.connect(id);
           schemaCatalog.clear(id);
         }
-        await tick();
-        importButton?.focus();
       }
+    }).then(async () => {
+      await tick();
+      importButton?.focus();
     });
   }
 
