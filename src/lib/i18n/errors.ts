@@ -6,19 +6,54 @@ export interface AppErrorInfo {
   message: string;
   action: string;
   detail: string;
+  fingerprint?: string;
+  host?: string;
+  port?: number;
+  algorithm?: string;
+}
+
+export interface SshHostInfo {
+  fingerprint: string;
+  host: string;
+  port: number;
+  algorithm: string;
 }
 
 export function parseError(error: unknown): AppErrorInfo {
   if (typeof error === 'object' && error && 'message' in error) {
     const data = error as Record<string, unknown>;
-    return {
+    const info: AppErrorInfo = {
       code: typeof data.code === 'string' ? data.code : '',
       message: String(data.message),
       action: typeof data.action === 'string' ? data.action : '',
       detail: typeof data.detail === 'string' ? data.detail : ''
     };
+    if (typeof data.fingerprint === 'string') info.fingerprint = data.fingerprint;
+    if (typeof data.host === 'string') info.host = data.host;
+    if (typeof data.port === 'number') info.port = data.port;
+    if (typeof data.algorithm === 'string') info.algorithm = data.algorithm;
+    return info;
   }
   return { code: '', message: String(error), action: '', detail: '' };
+}
+
+/** Extrae los datos de un host SSH desconocido que requiere confirmación explícita. */
+export function sshHostUnknown(error: unknown): SshHostInfo | null {
+  const info = parseError(error);
+  if (
+    info.code === 'ssh-host-unknown' &&
+    info.fingerprint &&
+    info.host &&
+    typeof info.port === 'number'
+  ) {
+    return {
+      fingerprint: info.fingerprint,
+      host: info.host,
+      port: info.port,
+      algorithm: info.algorithm ?? ''
+    };
+  }
+  return null;
 }
 
 export function errorMessage(error: unknown): string {

@@ -12,11 +12,12 @@
   import ConnectionDialog from './ConnectionDialog.svelte';
   import ExportDataDialog from './ExportDataDialog.svelte';
   import ImportDataDialog from './ImportDataDialog.svelte';
+  import SshTrustDialog from './SshTrustDialog.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import Select from '$lib/components/ui/Select.svelte';
-  import { errorMessage, t } from '$lib/i18n';
+  import { errorMessage, sshHostUnknown, t, type SshHostInfo } from '$lib/i18n';
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
   import { redisState } from '$lib/stores/redis.svelte';
@@ -44,6 +45,7 @@
   const redisSignatures: Record<string, string> = {};
   const REDIS_PAGE = 200;
   let editing = $state<ConnectionProfile | null>(null);
+  let trustPrompt = $state<{ profile: ConnectionProfile; info: SshHostInfo } | null>(null);
   let confirming = $state('');
   let busy = $state('');
   let loading = $state(true);
@@ -188,21 +190,49 @@
     return p.database.trim() ? [p.database] : [...new Set(list.map((o) => o.schema).filter(Boolean))];
   }
 
+  async function attach(p: ConnectionProfile, list: DbObject[]) {
+    objects[p.id] = list;
+    if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
+    if (isDatabaseSwitchable(p.engine)) {
+      navigationState.setProfile(p, await loadDatabases(p, list), list);
+    } else {
+      navigationState.reset(p.id);
+    }
+    if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
+    else schemaCatalog.clear(p.id);
+  }
+
+  async function connectWithTrust(
+    p: ConnectionProfile,
+    fingerprint: string | null = null
+  ): Promise<DbObject[] | null> {
+    try {
+      return await bridge.connect(p.id, fingerprint);
+    } catch (error) {
+      const info = sshHostUnknown(error);
+      if (!info) throw error;
+      trustPrompt = { profile: p, info };
+      return null;
+    }
+  }
+
   const open = (p: ConnectionProfile) => run(p.id, async () => {
     if (!objects[p.id]) {
-      const list = await bridge.connect(p.id);
-      objects[p.id] = list;
-      if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
-      if (isDatabaseSwitchable(p.engine)) {
-        navigationState.setProfile(p, await loadDatabases(p, list), list);
-      } else {
-        navigationState.reset(p.id);
-      }
-      if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
-      else schemaCatalog.clear(p.id);
+      const list = await connectWithTrust(p);
+      if (!list) return;
+      await attach(p, list);
     }
     session.select(p);
   });
+
+  async function trustHost(fingerprint: string) {
+    const prompt = trustPrompt;
+    if (!prompt) return;
+    const list = await bridge.connect(prompt.profile.id, fingerprint);
+    await attach(prompt.profile, list);
+    session.select(prompt.profile);
+    toasts.success('toast.sshHostTrusted');
+  }
 
   async function loadObjects(p: ConnectionProfile): Promise<DbObject[]> {
     if (!isDatabaseSwitchable(p.engine)) return bridge.connect(p.id);
@@ -638,6 +668,11 @@
 {#if editing}
   <ConnectionDialog profile={editing} onclose={() => (editing = null)}
     onsaved={() => { editing = null; reload(); }} />
+{/if}
+
+{#if trustPrompt}
+  <SshTrustDialog info={trustPrompt.info} profileName={trustPrompt.profile.name}
+    onconfirm={trustHost} onclose={() => (trustPrompt = null)} />
 {/if}
 
 {#if importData}

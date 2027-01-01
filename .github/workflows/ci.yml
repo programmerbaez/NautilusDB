@@ -71,6 +71,49 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --test mongo_integration -- --nocapture
+
+  ssh-integration:
+    runs-on: ubuntu-22.04
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      NAUTILUSDB_SSH_TEST: 1
+      NAUTILUSDB_SSH_HOST: 127.0.0.1
+      NAUTILUSDB_SSH_PORT: 2222
+      NAUTILUSDB_SSH_USER: nautilus
+      NAUTILUSDB_SSH_PASSWORD: nautilus-pass
+      NAUTILUSDB_SSH_KEY: ${{ github.workspace }}/ssh-it/client_ed25519
+      NAUTILUSDB_SSH_KNOWN_HOSTS: ${{ github.workspace }}/ssh-it/known_hosts
+      NAUTILUSDB_SSH_TARGET_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb openssh-client
+      - run: npm ci
+      - run: npm run build
+      - name: Generar clave de cliente efímera
+        run: bash scripts/ci/ssh-keys.sh "$GITHUB_WORKSPACE/ssh-it"
+      - name: Levantar servidor SSH efímero
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name nautilus-ssh-it --network host \
+            -e PUID=1000 -e PGID=1000 \
+            -e USER_NAME="$NAUTILUSDB_SSH_USER" \
+            -e PUBLIC_KEY="$(cat "$NAUTILUSDB_SSH_KEY.pub")" \
+            -e PASSWORD_ACCESS=true \
+            -e USER_PASSWORD="$NAUTILUSDB_SSH_PASSWORD" \
+            lscr.io/linuxserver/openssh-server:latest
+          for i in $(seq 1 45); do
+            if ssh-keyscan -T 5 -p "$NAUTILUSDB_SSH_PORT" 127.0.0.1 > "$NAUTILUSDB_SSH_KNOWN_HOSTS" 2>/dev/null && [ -s "$NAUTILUSDB_SSH_KNOWN_HOSTS" ]; then
+              break
+            fi
+            sleep 1
+          done
+          test -s "$NAUTILUSDB_SSH_KNOWN_HOSTS"
+          sleep 3
+      - name: Ejecutar pruebas de integración SSH
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test ssh_integration -- --nocapture --test-threads=1
   tls-integration:
     runs-on: ubuntu-22.04
     env:

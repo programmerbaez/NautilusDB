@@ -23,6 +23,7 @@ const esMessages = {
   'toast.dismiss': 'Cerrar notificación',
   'toast.connectionSaved': 'Conexión guardada.',
   'toast.connectionDeleted': 'Conexión eliminada.',
+  'toast.sshHostTrusted': 'Host SSH registrado en known_hosts.',
   'toast.copy': 'Copiar mensaje',
   'toast.copied': 'Mensaje copiado',
 
@@ -188,10 +189,30 @@ const esMessages = {
   'connection.useSsh': 'Usar túnel SSH',
   'connection.sshHost': 'Servidor SSH',
   'connection.sshUser': 'Usuario SSH',
-  'connection.keyPath': 'Clave privada (vacío para usar contraseña)',
+  'connection.keyPath': 'Ruta de la clave privada',
   'connection.keyPassphrase': 'Passphrase de la clave',
   'connection.sshPassword': 'Contraseña SSH',
-  'connection.sshHint': 'El host de arriba se resuelve desde el servidor SSH.',
+  'connection.sshAuth': 'Autenticación SSH',
+  'connection.sshAuthPassword': 'Contraseña',
+  'connection.sshAuthKey': 'Clave privada',
+  'connection.sshAuthAgent': 'Agente SSH',
+  'connection.sshAgentHint': 'Usa el agente SSH del sistema (SSH_AUTH_SOCK en macOS/Linux o el agente de OpenSSH en Windows). Carga la clave con ssh-add antes de conectar.',
+  'connection.sshHint': 'El host de arriba se resuelve desde el servidor SSH. La huella del servidor se comprueba contra ~/.ssh/known_hosts y solo se añade tras tu confirmación.',
+  'connection.sshTrustTitle': 'Huella del servidor SSH desconocido',
+  'connection.sshTrustBody': 'El servidor {host}:{port} no está en ~/.ssh/known_hosts. Compara la huella SHA256 con el administrador del servidor antes de confiar.',
+  'connection.sshTrustFingerprint': 'Huella SHA256',
+  'connection.sshTrustAlgorithm': 'Algoritmo',
+  'connection.sshTrustHint': 'Si confías, la clave se añadirá a ~/.ssh/known_hosts.',
+  'connection.sshTrustConfirm': 'Confiar y probar',
+  'sshTrust.title': 'Confiar en el servidor SSH',
+  'sshTrust.body': 'El servidor SSH {host}:{port} de «{name}» no está en ~/.ssh/known_hosts. Compara la huella SHA256 con el administrador del servidor antes de confiar.',
+  'sshTrust.host': 'Servidor',
+  'sshTrust.fingerprint': 'Huella SHA256',
+  'sshTrust.algorithm': 'Algoritmo',
+  'sshTrust.hint': 'Si confías, la clave se añadirá a ~/.ssh/known_hosts y se reintentará la conexión.',
+  'sshTrust.confirm': 'Confiar y conectar',
+  'sshTrust.cancel': 'Cancelar',
+  'sshTrust.busy': 'Conectando…',
   'connection.readOnly': 'Solo lectura (deshabilitar edición de datos)',
   'connection.testing': 'Conectando…',
   'connection.testOk': 'Conexión correcta.',
@@ -561,6 +582,7 @@ const enMessages: Record<MessageKey, string> = {
   'toast.dismiss': 'Dismiss notification',
   'toast.connectionSaved': 'Connection saved.',
   'toast.connectionDeleted': 'Connection deleted.',
+  'toast.sshHostTrusted': 'SSH host recorded in known_hosts.',
   'toast.copy': 'Copy message',
   'toast.copied': 'Message copied',
 
@@ -726,10 +748,30 @@ const enMessages: Record<MessageKey, string> = {
   'connection.useSsh': 'Use SSH tunnel',
   'connection.sshHost': 'SSH server',
   'connection.sshUser': 'SSH user',
-  'connection.keyPath': 'Private key (empty to use password)',
+  'connection.keyPath': 'Private key path',
   'connection.keyPassphrase': 'Key passphrase',
   'connection.sshPassword': 'SSH password',
-  'connection.sshHint': 'The host above is resolved from the SSH server.',
+  'connection.sshAuth': 'SSH authentication',
+  'connection.sshAuthPassword': 'Password',
+  'connection.sshAuthKey': 'Private key',
+  'connection.sshAuthAgent': 'SSH agent',
+  'connection.sshAgentHint': 'Uses the system SSH agent (SSH_AUTH_SOCK on macOS/Linux or the OpenSSH agent on Windows). Load the key with ssh-add before connecting.',
+  'connection.sshHint': 'The host above is resolved from the SSH server. The server fingerprint is checked against ~/.ssh/known_hosts and only added after you confirm it.',
+  'connection.sshTrustTitle': 'Unknown SSH server fingerprint',
+  'connection.sshTrustBody': 'The server {host}:{port} is not in ~/.ssh/known_hosts. Compare the SHA256 fingerprint with the server administrator before trusting it.',
+  'connection.sshTrustFingerprint': 'SHA256 fingerprint',
+  'connection.sshTrustAlgorithm': 'Algorithm',
+  'connection.sshTrustHint': 'If you trust it, the key will be added to ~/.ssh/known_hosts.',
+  'connection.sshTrustConfirm': 'Trust and test',
+  'sshTrust.title': 'Trust SSH server',
+  'sshTrust.body': 'The SSH server {host}:{port} for “{name}” is not in ~/.ssh/known_hosts. Compare the SHA256 fingerprint with the server administrator before trusting it.',
+  'sshTrust.host': 'Server',
+  'sshTrust.fingerprint': 'SHA256 fingerprint',
+  'sshTrust.algorithm': 'Algorithm',
+  'sshTrust.hint': 'If you trust it, the key will be added to ~/.ssh/known_hosts and the connection will be retried.',
+  'sshTrust.confirm': 'Trust and connect',
+  'sshTrust.cancel': 'Cancel',
+  'sshTrust.busy': 'Connecting…',
   'connection.readOnly': 'Read-only (disable data editing)',
   'connection.testing': 'Connecting…',
   'connection.testOk': 'Connection successful.',
@@ -1184,9 +1226,11 @@ const esHelp: HelpContent = {
     {
       title: 'SSH y known_hosts',
       paragraphs: [
-        'El túnel SSH solo acepta servidores cuya clave esté registrada en ~/.ssh/known_hosts; nunca acepta claves desconocidas.',
-        'Si el host es nuevo, conéctate una vez con ssh -p PUERTO USUARIO@SERVIDOR para registrar su clave y vuelve a probar.',
-        'El host y el puerto de la base de datos se resuelven desde el servidor SSH. La clave privada admite ~; si se deja vacía se usa la contraseña SSH.',
+        'El túnel SSH admite autenticación con contraseña, clave privada o ssh-agent. La contraseña SSH y la passphrase de la clave se guardan en el llavero del sistema; nunca en connections.json.',
+        'Cada conexión verifica la clave del servidor contra ~/.ssh/known_hosts. Si el host es desconocido, la app muestra su huella SHA256 y pide confirmación explícita antes de añadirla a known_hosts; si la clave registrada cambió, la conexión se rechaza para evitar ataques de intermediario.',
+        'Con ssh-agent se usan las claves cargadas en el agente del sistema (SSH_AUTH_SOCK en macOS/Linux o el agente de OpenSSH en Windows); si no hay claves, ejecuta ssh-add.',
+        'El host y el puerto de la base de datos se resuelven desde el servidor SSH. La ruta de la clave privada admite ~.',
+        'El túnel comprueba periódicamente la sesión SSH y, si se corta, la reconecta con reintentos y espera acotados; mientras se restablece o si falla, las operaciones muestran un error claro sin bloquear la interfaz.',
         'El modo «Verificar certificado» (verify-full) no está disponible con túnel SSH porque el nombre del certificado no coincidiría.'
       ]
     },
@@ -1332,9 +1376,11 @@ const enHelp: HelpContent = {
     {
       title: 'SSH and known_hosts',
       paragraphs: [
-        'The SSH tunnel only accepts servers whose key is registered in ~/.ssh/known_hosts; unknown keys are never accepted.',
-        'If the host is new, connect once with ssh -p PORT USER@SERVER to register its key, then try again.',
-        'The database host and port are resolved from the SSH server. The private key path supports ~; leave it empty to use the SSH password.',
+        'The SSH tunnel supports password, private key, or ssh-agent authentication. The SSH password and key passphrase are stored in the system keychain; never in connections.json.',
+        'Every connection checks the server key against ~/.ssh/known_hosts. If the host is unknown, the app shows its SHA256 fingerprint and asks for explicit confirmation before adding it to known_hosts; if the recorded key changed, the connection is rejected to prevent man-in-the-middle attacks.',
+        'With ssh-agent, keys loaded in the system agent are used (SSH_AUTH_SOCK on macOS/Linux or the OpenSSH agent on Windows); if there are no keys, run ssh-add.',
+        'The database host and port are resolved from the SSH server. The private key path supports ~.',
+        'The tunnel periodically checks the SSH session and, if it drops, reconnects with bounded retries and backoff; while reconnecting or if it fails, operations show a clear error without blocking the UI.',
         '“Verify certificate” (verify-full) is not available over an SSH tunnel because the certificate hostname would not match.'
       ]
     },
@@ -1397,6 +1443,8 @@ export const errorCodes = [
   'network',
   'ssl',
   'ssh',
+  'ssh-host-unknown',
+  'ssh-host-changed',
   'timeout',
   'driver',
   'invalid',
@@ -1428,7 +1476,15 @@ const esErrors: Record<ErrorCodeKey, ErrorEntry> = {
   },
   ssh: {
     title: 'Error del túnel SSH',
-    action: 'Verifica el servidor SSH, el usuario, la clave o contraseña, y que el host esté registrado en known_hosts.'
+    action: 'Verifica el servidor SSH, el usuario, la clave, la contraseña o las claves del ssh-agent.'
+  },
+  'ssh-host-unknown': {
+    title: 'Servidor SSH desconocido',
+    action: 'Compara la huella SHA256 con el administrador del servidor y confirma solo si coincide para añadirla a ~/.ssh/known_hosts.'
+  },
+  'ssh-host-changed': {
+    title: 'Clave del servidor SSH cambiada',
+    action: 'La clave registrada en known_hosts no coincide con la del servidor; verifica el servidor y resuelve la entrada manualmente antes de continuar.'
   },
   timeout: {
     title: 'Tiempo de espera agotado',
@@ -1469,7 +1525,15 @@ const enErrors: Record<ErrorCodeKey, ErrorEntry> = {
   },
   ssh: {
     title: 'SSH tunnel error',
-    action: 'Check the SSH server, user, key or password, and make sure the host is listed in known_hosts.'
+    action: 'Check the SSH server, user, key, password, or ssh-agent keys.'
+  },
+  'ssh-host-unknown': {
+    title: 'Unknown SSH server',
+    action: 'Compare the SHA256 fingerprint with the server administrator and confirm only if it matches to add it to ~/.ssh/known_hosts.'
+  },
+  'ssh-host-changed': {
+    title: 'SSH server key changed',
+    action: 'The key recorded in known_hosts does not match the server key; verify the server and resolve the entry manually before continuing.'
   },
   timeout: {
     title: 'Request timed out',
@@ -1568,6 +1632,30 @@ const enBackend: BackendTranslations = {
     'Este motor no importa archivos .sql.': 'This engine does not import .sql files.',
     'La conexión SSH superó los 10 segundos de espera.':
       'The SSH connection timed out after 10 seconds.',
+    'Indica la ruta de la clave privada SSH.': 'Enter the SSH private key path.',
+    'El servidor SSH no está en known_hosts.': 'The SSH server is not in known_hosts.',
+    'La clave del servidor SSH no coincide con known_hosts.':
+      'The SSH server key does not match known_hosts.',
+    'La huella confirmada no coincide con la clave que presentó el servidor SSH.':
+      'The confirmed fingerprint does not match the key presented by the SSH server.',
+    'El servidor SSH presentó un certificado de host no compatible.':
+      'The SSH server presented an unsupported host certificate.',
+    'No se encontró la carpeta personal para leer ~/.ssh/known_hosts.':
+      'Could not find the home folder to read ~/.ssh/known_hosts.',
+    'SSH_AUTH_SOCK no está definido: inicia ssh-agent y carga una clave con ssh-add.':
+      'SSH_AUTH_SOCK is not set: start ssh-agent and load a key with ssh-add.',
+    'No se pudo conectar al agente SSH (SSH_AUTH_SOCK): inicia ssh-agent y vuelve a intentarlo.':
+      'Could not connect to the SSH agent (SSH_AUTH_SOCK): start ssh-agent and try again.',
+    'El agente SSH no tiene claves cargadas: añade una con ssh-add.':
+      'The SSH agent has no loaded keys: add one with ssh-add.',
+    'el agente SSH no pudo autenticar: revisa las claves cargadas y el usuario SSH':
+      'the SSH agent could not authenticate: check the loaded keys and the SSH user',
+    'El agente SSH no está disponible en esta plataforma.':
+      'The SSH agent is not available on this platform.',
+    'El túnel SSH se perdió y no se pudo restablecer.':
+      'The SSH tunnel was lost and could not be re-established.',
+    'El túnel SSH se está restableciendo; vuelve a intentarlo.':
+      'The SSH tunnel is being re-established; try again.',
     'Tiempo de conexión agotado tras 15 segundos.': 'Connection timed out after 15 seconds.',
     'el servidor rechazó la autenticación: revisa el usuario y la clave o contraseña SSH':
       'the server rejected authentication: check the SSH user and key or password',
@@ -1577,6 +1665,38 @@ const enBackend: BackendTranslations = {
       'Updates are not configured: the signing public key is missing in plugins.updater.pubkey.'
   },
   patterns: [
+    {
+      pattern: /^La conexión SSH superó los (\d+) segundos de espera\.$/,
+      replacement: 'The SSH connection timed out after $1 seconds.'
+    },
+    {
+      pattern: /^No se pudo conectar al agente SSH: (.*)$/,
+      replacement: 'Could not connect to the SSH agent: $1'
+    },
+    {
+      pattern: /^No se pudo conectar al agente SSH de OpenSSH en Windows: (.*)$/,
+      replacement: 'Could not connect to the Windows OpenSSH agent: $1'
+    },
+    {
+      pattern: /^No se pudo consultar el agente SSH: (.*)$/,
+      replacement: 'Could not query the SSH agent: $1'
+    },
+    {
+      pattern: /^Error al autenticar con ssh-agent: (.*)$/,
+      replacement: 'Error authenticating with ssh-agent: $1'
+    },
+    {
+      pattern: /^No se pudo añadir el servidor SSH a known_hosts: (.*)$/,
+      replacement: 'Could not add the SSH server to known_hosts: $1'
+    },
+    {
+      pattern: /^No se pudo comprobar known_hosts: (.*)$/,
+      replacement: 'Could not check known_hosts: $1'
+    },
+    {
+      pattern: /^no se pudo abrir el canal del túnel SSH: (.*)$/,
+      replacement: 'could not open the SSH tunnel channel: $1'
+    },
     {
       pattern: /^No existe o no se puede leer el archivo de CA: (.*)$/,
       replacement: 'The CA file does not exist or cannot be read: $1'

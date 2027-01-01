@@ -284,10 +284,28 @@ pub async fn connect(
     ssh_secret: Option<&str>,
     tls_key_passphrase: Option<&str>,
 ) -> Result<Arc<dyn DatabaseDriver>> {
+    connect_with_trust(profile, password, ssh_secret, tls_key_passphrase, None).await
+}
+
+pub async fn connect_with_trust(
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    ssh_secret: Option<&str>,
+    tls_key_passphrase: Option<&str>,
+    trusted_fingerprint: Option<&str>,
+) -> Result<Arc<dyn DatabaseDriver>> {
     let mut target = profile.clone();
     let tunnel = match &profile.ssh {
         Some(ssh) => {
-            let tunnel = Tunnel::open(ssh, ssh_secret, &profile.host, profile.port).await?;
+            let tunnel = Tunnel::open_with(
+                ssh,
+                ssh_secret,
+                &profile.host,
+                profile.port,
+                trusted_fingerprint,
+                None,
+            )
+            .await?;
             target.host = "127.0.0.1".into();
             target.port = tunnel.local_port;
             Some(tunnel)
@@ -318,10 +336,7 @@ pub async fn connect(
         .await
         .map_err(|_| AppError::Timeout("Tiempo de conexión agotado tras 15 segundos.".into()))??;
     Ok(match tunnel {
-        Some(tunnel) => Arc::new(Tunneled {
-            driver,
-            _tunnel: tunnel,
-        }),
+        Some(tunnel) => Arc::new(Tunneled { driver, tunnel }),
         None => driver,
     })
 }
@@ -329,7 +344,20 @@ pub async fn connect(
 /// Mantiene vivo el túnel mientras exista el driver.
 struct Tunneled {
     driver: Arc<dyn DatabaseDriver>,
-    _tunnel: Tunnel,
+    tunnel: Tunnel,
+}
+
+impl Tunneled {
+    async fn guarded<F, T>(&self, operation: F) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        self.tunnel.ready().await?;
+        match operation.await {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.tunnel.map_error(error)),
+        }
+    }
 }
 
 #[async_trait]
@@ -338,13 +366,13 @@ impl DatabaseDriver for Tunneled {
         self.driver.engine()
     }
     async fn ping(&self) -> Result<()> {
-        self.driver.ping().await
+        self.guarded(self.driver.ping()).await
     }
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
-        self.driver.list_objects().await
+        self.guarded(self.driver.list_objects()).await
     }
     async fn list_databases(&self) -> Result<Vec<String>> {
-        self.driver.list_databases().await
+        self.guarded(self.driver.list_databases()).await
     }
     async fn execute_query(
         &self,
@@ -352,31 +380,42 @@ impl DatabaseDriver for Tunneled {
         page: usize,
         page_size: usize,
     ) -> Result<QueryResult> {
-        self.driver.execute_query(query, page, page_size).await
+        self.guarded(self.driver.execute_query(query, page, page_size))
+            .await
     }
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
-        self.driver.default_query(schema, name).await
+        self.guarded(self.driver.default_query(schema, name)).await
     }
     async fn run_script(&self, script: &str) -> Result<u64> {
-        self.driver.run_script(script).await
+        self.guarded(self.driver.run_script(script)).await
     }
     async fn describe_table(&self, schema: &str, name: &str) -> Result<Vec<TableColumn>> {
-        self.driver.describe_table(schema, name).await
+        self.guarded(self.driver.describe_table(schema, name)).await
     }
     async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
-        self.driver.table_ddl(schema, name).await
+        self.guarded(self.driver.table_ddl(schema, name)).await
     }
     async fn import_statements(
         &self,
         statements: &[String],
     ) -> std::result::Result<(), ImportFailure> {
-        self.driver.import_statements(statements).await
+        self.tunnel.ready().await.map_err(ImportFailure::Before)?;
+        self.driver
+            .import_statements(statements)
+            .await
+            .map_err(|failure| match failure {
+                ImportFailure::Before(error) => ImportFailure::Before(self.tunnel.map_error(error)),
+                ImportFailure::Statement { index, error } => ImportFailure::Statement {
+                    index,
+                    error: self.tunnel.map_error(error),
+                },
+            })
     }
     async fn table_kind(&self, schema: &str, name: &str) -> Result<Option<String>> {
-        self.driver.table_kind(schema, name).await
+        self.guarded(self.driver.table_kind(schema, name)).await
     }
     async fn edit_info(&self, schema: &str, name: &str) -> Result<Option<TableEdit>> {
-        self.driver.edit_info(schema, name).await
+        self.guarded(self.driver.edit_info(schema, name)).await
     }
     async fn update_row(
         &self,
@@ -385,13 +424,16 @@ impl DatabaseDriver for Tunneled {
         keys: Vec<EditValue>,
         changes: Vec<EditValue>,
     ) -> Result<u64> {
-        self.driver.update_row(schema, table, keys, changes).await
+        self.guarded(self.driver.update_row(schema, table, keys, changes))
+            .await
     }
     async fn insert_row(&self, schema: &str, table: &str, values: Vec<EditValue>) -> Result<u64> {
-        self.driver.insert_row(schema, table, values).await
+        self.guarded(self.driver.insert_row(schema, table, values))
+            .await
     }
     async fn delete_row(&self, schema: &str, table: &str, keys: Vec<EditValue>) -> Result<u64> {
-        self.driver.delete_row(schema, table, keys).await
+        self.guarded(self.driver.delete_row(schema, table, keys))
+            .await
     }
     async fn insert_document(
         &self,
@@ -399,8 +441,7 @@ impl DatabaseDriver for Tunneled {
         collection: &str,
         document: &str,
     ) -> Result<u64> {
-        self.driver
-            .insert_document(database, collection, document)
+        self.guarded(self.driver.insert_document(database, collection, document))
             .await
     }
     async fn update_document(
@@ -410,12 +451,15 @@ impl DatabaseDriver for Tunneled {
         id: &str,
         document: &str,
     ) -> Result<u64> {
-        self.driver
-            .update_document(database, collection, id, document)
-            .await
+        self.guarded(
+            self.driver
+                .update_document(database, collection, id, document),
+        )
+        .await
     }
     async fn delete_document(&self, database: &str, collection: &str, id: &str) -> Result<u64> {
-        self.driver.delete_document(database, collection, id).await
+        self.guarded(self.driver.delete_document(database, collection, id))
+            .await
     }
     async fn redis_edit(
         &self,
@@ -424,7 +468,8 @@ impl DatabaseDriver for Tunneled {
         field: Option<&str>,
         value: Option<&Cell>,
     ) -> Result<u64> {
-        self.driver.redis_edit(key, action, field, value).await
+        self.guarded(self.driver.redis_edit(key, action, field, value))
+            .await
     }
     async fn redis_scan(
         &self,
@@ -432,10 +477,11 @@ impl DatabaseDriver for Tunneled {
         search: Option<&str>,
         count: usize,
     ) -> Result<RedisScanPage> {
-        self.driver.redis_scan(cursor, search, count).await
+        self.guarded(self.driver.redis_scan(cursor, search, count))
+            .await
     }
     async fn redis_select_database(&self, db: i64) -> Result<()> {
-        self.driver.redis_select_database(db).await
+        self.guarded(self.driver.redis_select_database(db)).await
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;

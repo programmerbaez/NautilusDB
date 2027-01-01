@@ -3,10 +3,10 @@
   import Select from '$lib/components/ui/Select.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { modal } from '$lib/attachments/modal';
-  import { errorMessage, t } from '$lib/i18n';
+  import { errorMessage, sshHostUnknown, t, type SshHostInfo } from '$lib/i18n';
   import { saveProfile, testConnection } from '$lib/services/tauri-bridge';
   import { toasts } from '$lib/stores/toast.svelte';
-  import type { ConnectionProfile, Engine, SslMode } from '$lib/types/database';
+  import type { ConnectionProfile, Engine, SshAuth, SslMode } from '$lib/types/database';
 
   interface Props {
     profile: ConnectionProfile;
@@ -20,7 +20,14 @@
     ...profile,
     readOnly: profile.readOnly ?? false,
     tlsVerifyHostname: profile.engine === 'mongodb' ? true : profile.tlsVerifyHostname,
-    ssh: profile.ssh ? { ...profile.ssh } : null
+    ssh: profile.ssh
+      ? {
+          ...profile.ssh,
+          auth:
+            profile.ssh.auth ??
+            ((profile.ssh.keyPath.trim() ? 'key' : 'password') as SshAuth)
+        }
+      : null
   });
   let sshSecret = $state('');
   let tlsKeyPassphrase = $state('');
@@ -29,12 +36,21 @@
   let busy = $state(false);
   let statusOk = $state(false);
   let failure = $state<unknown>(null);
+  let pendingTrust = $state<SshHostInfo | null>(null);
 
   const sslOptions = $derived<{ value: SslMode; label: string }[]>([
     { value: 'disable', label: t('ssl.disable') },
     { value: 'prefer', label: t('ssl.prefer') },
     { value: 'require', label: t('ssl.require') },
     { value: 'verify-full', label: t('ssl.verifyFull') }
+  ]);
+  const sshAuth = $derived<SshAuth>(
+    form.ssh?.auth ?? (form.ssh?.keyPath.trim() ? 'key' : 'password')
+  );
+  const sshAuthOptions = $derived<{ value: SshAuth; label: string }[]>([
+    { value: 'password', label: t('connection.sshAuthPassword') },
+    { value: 'key', label: t('connection.sshAuthKey') },
+    { value: 'agent', label: t('connection.sshAuthAgent') }
   ]);
 
   const engineDefaults: { value: Engine; port: number; user: string; database: string }[] = [
@@ -94,34 +110,74 @@
     failure = null;
   }
 
-  const toggleSsh = (on: boolean) =>
-    (form.ssh = on ? { host: '', port: 22, user: '', keyPath: '~/.ssh/id_ed25519' } : null);
+  function toggleSsh(on: boolean) {
+    form.ssh = on
+      ? { host: '', port: 22, user: '', keyPath: '~/.ssh/id_ed25519', auth: 'key' }
+      : null;
+    resetSshResult();
+  }
+
+  function resetSshResult() {
+    pendingTrust = null;
+    statusOk = false;
+    failure = null;
+  }
+
+  function setSshAuth(value: SshAuth) {
+    if (!form.ssh) return;
+    form.ssh.auth = value;
+    if (value === 'agent') sshSecret = '';
+    resetSshResult();
+  }
 
   const secret = () => (forget ? '' : password || null);
   const tlsSecret = () => (showTls ? tlsKeyPassphrase || null : null);
+  // Con ssh-agent se envía vacío para no conservar un secreto guardado de otro modo.
+  const sshSecretValue = () => {
+    if (!form.ssh) return null;
+    if (sshAuth === 'agent') return '';
+    return sshSecret || null;
+  };
 
   async function run(action: () => Promise<void>) {
     busy = true;
     statusOk = false;
     failure = null;
+    pendingTrust = null;
     try {
       await action();
     } catch (error) {
-      failure = error;
+      pendingTrust = sshHostUnknown(error);
+      if (!pendingTrust) failure = error;
     } finally {
       busy = false;
     }
   }
 
   const test = () => run(async () => {
-    await testConnection($state.snapshot(form), secret(), sshSecret || null, tlsSecret());
+    await testConnection($state.snapshot(form), secret(), sshSecretValue(), tlsSecret());
     statusOk = true;
   });
+
+  function trustAndTest() {
+    const trust = pendingTrust;
+    if (!trust) return;
+    run(async () => {
+      await testConnection(
+        $state.snapshot(form),
+        secret(),
+        sshSecretValue(),
+        tlsSecret(),
+        trust.fingerprint
+      );
+      statusOk = true;
+    });
+  }
 
   function save(event: SubmitEvent) {
     event.preventDefault();
     run(async () => {
-      await saveProfile($state.snapshot(form), secret(), sshSecret || null, tlsSecret());
+      await saveProfile($state.snapshot(form), secret(), sshSecretValue(), tlsSecret());
       toasts.success('toast.connectionSaved');
       onsaved();
     });
@@ -213,16 +269,45 @@
     </label>
     {#if form.ssh}
       <div class="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
-        <label class="grid gap-1">{t('connection.sshHost')}<input class="field" bind:value={form.ssh.host} required /></label>
+        <label class="grid gap-1">{t('connection.sshHost')}<input class="field" bind:value={form.ssh.host} required oninput={resetSshResult} /></label>
         <label class="grid gap-1">{t('connection.port')}<input class="field" type="number" min="1" max="65535" bind:value={form.ssh.port} required /></label>
       </div>
       <label class="grid gap-1">{t('connection.sshUser')}<input class="field" bind:value={form.ssh.user} required /></label>
-      <label class="grid gap-1">{t('connection.keyPath')}<input class="field" bind:value={form.ssh.keyPath} /></label>
-      <label class="grid gap-1">{form.ssh.keyPath ? t('connection.keyPassphrase') : t('connection.sshPassword')}
-        <input class="field" type="password" bind:value={sshSecret} placeholder={profile.ssh ? t('connection.unchanged') : ''} />
-      </label>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>{t('connection.sshAuth')}</span>
+        <Select label={t('connection.sshAuth')} value={sshAuth} options={sshAuthOptions} onchange={setSshAuth} />
+      </div>
+      {#if sshAuth === 'key'}
+        <label class="grid gap-1">{t('connection.keyPath')}<input class="field" bind:value={form.ssh.keyPath} required placeholder="~/.ssh/id_ed25519" /></label>
+      {/if}
+      {#if sshAuth === 'agent'}
+        <p class="text-muted">{t('connection.sshAgentHint')}</p>
+      {:else}
+        <label class="grid gap-1">{sshAuth === 'key' ? t('connection.keyPassphrase') : t('connection.sshPassword')}
+          <input class="field" type="password" bind:value={sshSecret} placeholder={profile.ssh ? t('connection.unchanged') : ''} />
+        </label>
+      {/if}
       <p class="text-muted">{t('connection.sshHint')}</p>
     {/if}
+    {/if}
+    {#if pendingTrust}
+      <section aria-labelledby="ssh-trust-title" class="grid gap-2 rounded-xl border border-accent/60 bg-accent/10 p-3">
+        <h3 id="ssh-trust-title" class="text-sm font-semibold">{t('connection.sshTrustTitle')}</h3>
+        <p class="break-words text-muted">{t('connection.sshTrustBody', { host: pendingTrust.host, port: pendingTrust.port })}</p>
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-sm">
+          <dt class="text-muted">{t('connection.sshTrustFingerprint')}</dt>
+          <dd class="break-all font-mono select-text">{pendingTrust.fingerprint}</dd>
+          {#if pendingTrust.algorithm}
+            <dt class="text-muted">{t('connection.sshTrustAlgorithm')}</dt>
+            <dd class="font-mono">{pendingTrust.algorithm}</dd>
+          {/if}
+        </dl>
+        <p class="text-muted">{t('connection.sshTrustHint')}</p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" class="btn" disabled={busy} onclick={() => (pendingTrust = null)}>{t('connection.cancel')}</button>
+          <button type="button" class="btn bg-accent text-bg" disabled={busy} onclick={trustAndTest}>{t('connection.sshTrustConfirm')}</button>
+        </div>
+      </section>
     {/if}
     <p role={failure ? 'alert' : 'status'} class="min-h-5 break-words text-muted select-text {failure ? 'text-accent' : ''}">
       {#if busy}<Spinner /> {t('connection.testing')}{:else if statusOk}{t('connection.testOk')}{:else if failure}{errorMessage(failure)}{/if}

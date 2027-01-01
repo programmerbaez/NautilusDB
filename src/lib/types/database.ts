@@ -48,11 +48,14 @@ export interface RedisScanPage {
   database: number;
 }
 
+export type SshAuth = 'password' | 'key' | 'agent';
+
 export interface SshConfig {
   host: string;
   port: number;
   user: string;
   keyPath: string;
+  auth?: SshAuth | null;
 }
 
 export type CellKind = 'null' | 'text' | 'number' | 'bool' | 'json' | 'date' | 'binary';

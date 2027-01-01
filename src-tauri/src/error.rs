@@ -7,12 +7,23 @@ pub enum ErrorCode {
     Network,
     Ssl,
     Ssh,
+    SshHostUnknown,
+    SshHostChanged,
     Timeout,
     Driver,
     Invalid,
     Keyring,
     Storage,
     Update,
+}
+
+/// Datos de la clave de host SSH que la UI necesita para pedir confianza.
+#[derive(Debug, Clone)]
+pub struct SshHostKey {
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+    pub algorithm: String,
 }
 
 impl ErrorCode {
@@ -22,6 +33,8 @@ impl ErrorCode {
             Self::Network => "network",
             Self::Ssl => "ssl",
             Self::Ssh => "ssh",
+            Self::SshHostUnknown => "ssh-host-unknown",
+            Self::SshHostChanged => "ssh-host-changed",
             Self::Timeout => "timeout",
             Self::Driver => "driver",
             Self::Invalid => "invalid",
@@ -44,7 +57,13 @@ impl ErrorCode {
                 "Revisa el modo de cifrado, la CA personalizada, el certificado de cliente y la verificación del nombre del host, o prueba con «Preferir SSL».",
             ),
             Self::Ssh => Some(
-                "Verifica el servidor SSH, el usuario, la clave o contraseña, y que el host esté registrado en known_hosts.",
+                "Verifica el servidor SSH, el usuario, la clave, la contraseña o las claves del ssh-agent.",
+            ),
+            Self::SshHostUnknown => Some(
+                "Compara la huella SHA256 con el administrador del servidor y confirma solo si coincide para añadirla a ~/.ssh/known_hosts.",
+            ),
+            Self::SshHostChanged => Some(
+                "La clave registrada en known_hosts no coincide con la del servidor; verifica el servidor y resuelve la entrada manualmente antes de continuar.",
             ),
             Self::Timeout => Some(
                 "Comprueba la conectividad con el servidor y vuelve a intentarlo; si persiste, reduce la consulta o el tiempo de espera.",
@@ -69,6 +88,8 @@ impl ErrorCode {
             Self::Network => "Error de red",
             Self::Ssl => "Error de SSL/TLS",
             Self::Ssh => "Error del túnel SSH",
+            Self::SshHostUnknown => "Servidor SSH desconocido",
+            Self::SshHostChanged => "Clave del servidor SSH cambiada",
             Self::Timeout => "Tiempo de espera agotado",
             Self::Driver => "Error del motor de base de datos",
             Self::Invalid => "",
@@ -86,6 +107,8 @@ pub enum AppError {
     Keyring(keyring::Error),
     Driver(String),
     Ssh(String),
+    SshHostUnknown(SshHostKey),
+    SshHostChanged(SshHostKey),
     Storage(String),
     Timeout(String),
     Update(String),
@@ -113,6 +136,8 @@ impl AppError {
             Self::Keyring(_) => ErrorCode::Keyring,
             Self::Driver(message) => classify_text(message).unwrap_or(ErrorCode::Driver),
             Self::Ssh(_) => ErrorCode::Ssh,
+            Self::SshHostUnknown(_) => ErrorCode::SshHostUnknown,
+            Self::SshHostChanged(_) => ErrorCode::SshHostChanged,
             Self::Storage(_) => ErrorCode::Storage,
             Self::Timeout(_) => ErrorCode::Timeout,
             Self::Update(_) => ErrorCode::Update,
@@ -134,6 +159,17 @@ impl AppError {
             | Self::Storage(message)
             | Self::Timeout(message)
             | Self::Update(message) => message.clone(),
+            Self::SshHostUnknown(_) => "El servidor SSH no está en known_hosts.".into(),
+            Self::SshHostChanged(_) => {
+                "La clave del servidor SSH no coincide con known_hosts.".into()
+            }
+        }
+    }
+
+    fn host_key(&self) -> Option<&SshHostKey> {
+        match self {
+            Self::SshHostUnknown(host) | Self::SshHostChanged(host) => Some(host),
+            _ => None,
         }
     }
 }
@@ -152,11 +188,16 @@ impl std::error::Error for AppError {}
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("AppError", 4)?;
+        let host_key = self.host_key();
+        let mut state = serializer.serialize_struct("AppError", 8)?;
         state.serialize_field("code", self.code().as_str())?;
         state.serialize_field("message", &self.to_string())?;
         state.serialize_field("action", &self.action())?;
         state.serialize_field("detail", &self.detail())?;
+        state.serialize_field("fingerprint", &host_key.map(|key| key.fingerprint.as_str()))?;
+        state.serialize_field("host", &host_key.map(|key| key.host.as_str()))?;
+        state.serialize_field("port", &host_key.map(|key| key.port))?;
+        state.serialize_field("algorithm", &host_key.map(|key| key.algorithm.as_str()))?;
         state.end()
     }
 }

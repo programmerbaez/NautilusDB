@@ -7,7 +7,7 @@ use crate::{
     drivers::{self, DbObject},
     error::{AppError, Result},
     log_event,
-    profiles::{self, ConnectionProfile, Engine, SslMode},
+    profiles::{self, ConnectionProfile, Engine, SshAuth, SslMode},
     security,
     state::AppState,
     tls,
@@ -30,6 +30,11 @@ fn validate(p: &ConnectionProfile) -> Result<()> {
     if let Some(ssh) = &p.ssh {
         if blank(&ssh.host) || blank(&ssh.user) || ssh.port == 0 {
             return Err(AppError::Invalid("Completa los datos del servidor SSH.".into()));
+        }
+        if ssh.auth_mode() == SshAuth::Key && blank(&ssh.key_path) {
+            return Err(AppError::Invalid(
+                "Indica la ruta de la clave privada SSH.".into(),
+            ));
         }
         if p.ssl_mode == SslMode::VerifyFull && p.tls_verify_hostname {
             return Err(AppError::Invalid(
@@ -183,6 +188,7 @@ pub async fn test_connection(
     password: Option<String>,
     ssh_secret: Option<String>,
     tls_key_passphrase: Option<String>,
+    trusted_fingerprint: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
     let result: Result<()> = async {
@@ -194,11 +200,12 @@ pub async fn test_connection(
             &profile.id,
             &tls_key(&profile.id),
         )?;
-        let driver = drivers::connect(
+        let driver = drivers::connect_with_trust(
             &profile,
             password.as_deref(),
             ssh_secret.as_deref(),
             tls_passphrase.as_deref(),
+            trusted_fingerprint.as_deref(),
         )
         .await?;
         let result = driver.ping().await;
@@ -222,6 +229,7 @@ pub async fn connect(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    trusted_fingerprint: Option<String>,
 ) -> Result<Vec<DbObject>> {
     let started = Instant::now();
     let Some(profile) = profile_by_id(&app, &id) else {
@@ -236,11 +244,12 @@ pub async fn connect(
         let password = security::get(&id)?;
         let ssh_secret = security::get(&ssh_key(&id))?;
         let tls_passphrase = security::get(&tls_key(&id))?;
-        let driver = drivers::connect(
+        let driver = drivers::connect_with_trust(
             &profile,
             password.as_deref(),
             ssh_secret.as_deref(),
             tls_passphrase.as_deref(),
+            trusted_fingerprint.as_deref(),
         )
         .await?;
         let objects = if profile.engine == Engine::Redis {

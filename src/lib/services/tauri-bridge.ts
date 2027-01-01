@@ -32,9 +32,18 @@ export const testConnection = (
   profile: ConnectionProfile,
   password: string | null,
   sshSecret: string | null,
-  tlsKeyPassphrase: string | null = null
-) => invoke<void>('test_connection', { profile, password, sshSecret, tlsKeyPassphrase });
-export const connect = (id: string) => invoke<DbObject[]>('connect', { id });
+  tlsKeyPassphrase: string | null = null,
+  trustedFingerprint: string | null = null
+) =>
+  invoke<void>('test_connection', {
+    profile,
+    password,
+    sshSecret,
+    tlsKeyPassphrase,
+    trustedFingerprint
+  });
+export const connect = (id: string, trustedFingerprint: string | null = null) =>
+  invoke<DbObject[]>('connect', { id, trustedFingerprint });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
 export const listDatabases = (id: string) => invoke<string[]>('list_databases', { id });
 export const selectDatabase = (id: string, database: string) =>

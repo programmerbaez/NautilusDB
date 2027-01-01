@@ -7,7 +7,7 @@ mod logging;
 pub mod profiles;
 pub mod query;
 mod security;
-mod ssh;
+pub mod ssh;
 mod state;
 mod tls;
 mod transfer;

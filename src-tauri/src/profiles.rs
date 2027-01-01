@@ -28,14 +28,38 @@ pub enum SslMode {
     VerifyFull,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshAuth {
+    Password,
+    Key,
+    Agent,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshConfig {
     pub host: String,
     pub port: u16,
     pub user: String,
-    /// Vacío = autenticación por contraseña.
+    /// Vacío = autenticación por contraseña en perfiles antiguos sin `auth`.
+    #[serde(default)]
     pub key_path: String,
+    #[serde(default)]
+    pub auth: Option<SshAuth>,
+}
+
+impl SshConfig {
+    /// Infiere el modo en perfiles antiguos que solo guardaban `key_path`.
+    pub fn auth_mode(&self) -> SshAuth {
+        self.auth.unwrap_or_else(|| {
+            if self.key_path.trim().is_empty() {
+                SshAuth::Password
+            } else {
+                SshAuth::Key
+            }
+        })
+    }
 }
 
 /// La contraseña nunca forma parte del perfil: vive en el llavero.

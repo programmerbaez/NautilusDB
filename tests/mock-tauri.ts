@@ -973,6 +973,45 @@ export function mockTauri(options: MockOptions = {}) {
     }
   }
 
+  const MOCK_SSH_FINGERPRINT = 'SHA256:MockFingerprintAbCdEf0123456789NautilusDB';
+  function checkSshTrust(profile: Record<string, any> | undefined, trustedFingerprint: unknown) {
+    const ssh = profile?.ssh;
+    if (!ssh || profile?.engine === 'sqlite') return;
+    const host = String(ssh.host ?? '').trim();
+    if (!host) return;
+    const port = Number(ssh.port ?? 22);
+    if (host === 'changed.example') {
+      throw {
+        code: 'ssh-host-changed',
+        message:
+          'Clave del servidor SSH cambiada: La clave del servidor SSH no coincide con known_hosts.',
+        action:
+          'La clave registrada en known_hosts no coincide con la del servidor; verifica el servidor y resuelve la entrada manualmente antes de continuar.',
+        detail: 'La clave del servidor SSH no coincide con known_hosts.',
+        fingerprint: 'SHA256:ChangedFingerprint0123456789NautilusDB',
+        host,
+        port,
+        algorithm: 'ssh-ed25519'
+      };
+    }
+    if (host === 'unknown.example') {
+      const trusted = typeof trustedFingerprint === 'string' ? trustedFingerprint.trim() : '';
+      if (trusted !== MOCK_SSH_FINGERPRINT) {
+        throw {
+          code: 'ssh-host-unknown',
+          message: 'Servidor SSH desconocido: El servidor SSH no está en known_hosts.',
+          action:
+            'Compara la huella SHA256 con el administrador del servidor y confirma solo si coincide para añadirla a ~/.ssh/known_hosts.',
+          detail: 'El servidor SSH no está en known_hosts.',
+          fingerprint: MOCK_SSH_FINGERPRINT,
+          host,
+          port,
+          algorithm: 'ssh-ed25519'
+        };
+      }
+    }
+  }
+
   async function invoke(command: string, args: Record<string, any> = {}) {
     await wait(command);
     switch (command) {
@@ -986,7 +1025,19 @@ export function mockTauri(options: MockOptions = {}) {
         };
       case 'list_profiles':
         return currentProfiles;
-      case 'connect':
+      case 'connect': {
+        const connectCalls = ((globalThis as any).__connectCalls ??= []) as {
+          id: string;
+          trustedFingerprint: string | null;
+        }[];
+        connectCalls.push({
+          id: String(args.id),
+          trustedFingerprint: args.trustedFingerprint ?? null
+        });
+        checkSshTrust(
+          currentProfiles.find((p) => p.id === String(args.id)),
+          args.trustedFingerprint
+        );
         if (args.id === 'ios' || args.id === 'redis') return [];
         if (args.id === 'mongo') return mongoObjects;
         if (args.id === 'mysql') {
@@ -1000,6 +1051,7 @@ export function mockTauri(options: MockOptions = {}) {
           return clone(pgObjectsByDatabase[activePgDatabase]);
         }
         return clone(pgObjects);
+      }
       case 'disconnect':
         return null;
       case 'list_databases':
@@ -1884,6 +1936,7 @@ export function mockTauri(options: MockOptions = {}) {
           password: args.password ?? null,
           sshSecret: args.sshSecret ?? null,
           tlsKeyPassphrase: args.tlsKeyPassphrase ?? null,
+          trustedFingerprint: args.trustedFingerprint ?? null,
           profile: clone(args.profile)
         });
         if (args.profile?.name === 'Falla') {
@@ -1894,6 +1947,7 @@ export function mockTauri(options: MockOptions = {}) {
             detail: 'Conexión rechazada'
           };
         }
+        checkSshTrust(args.profile, args.trustedFingerprint);
         const storedPass = ((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>;
         const passphrase = args.tlsKeyPassphrase ?? storedPass[args.profile?.id ?? ''] ?? null;
         validateTls(args.profile ?? {}, passphrase);
