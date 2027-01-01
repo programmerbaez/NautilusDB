@@ -493,19 +493,29 @@ fn path(app: &AppHandle) -> Result<PathBuf> {
 }
 
 pub fn load(app: &AppHandle) -> Result<Vec<ConnectionProfile>> {
-    match fs::read(path(app)?) {
+    load_path(&path(app)?)
+}
+
+/// Escribe en un temporal y renombra para no dejar el archivo a medias.
+pub fn store(app: &AppHandle, profiles: &[ConnectionProfile]) -> Result<()> {
+    store_path(&path(app)?, profiles)
+}
+
+fn load_path(file: &std::path::Path) -> Result<Vec<ConnectionProfile>> {
+    match fs::read(file) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(storage),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(storage(e)),
     }
 }
 
-/// Escribe en un temporal y renombra para no dejar el archivo a medias.
-pub fn store(app: &AppHandle, profiles: &[ConnectionProfile]) -> Result<()> {
-    let target = path(app)?;
-    let temp = target.with_extension("json.tmp");
+fn store_path(file: &std::path::Path, profiles: &[ConnectionProfile]) -> Result<()> {
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(storage)?;
+    }
+    let temp = file.with_extension("json.tmp");
     fs::write(&temp, serde_json::to_vec_pretty(profiles).map_err(storage)?).map_err(storage)?;
-    fs::rename(temp, target).map_err(storage)
+    fs::rename(temp, file).map_err(storage)
 }
 
 #[cfg(test)]
@@ -750,5 +760,52 @@ mod tests {
         assert_eq!(p.group, "Ventas");
         assert_eq!(p.color, "blue");
         assert!(validate_fields(&p).is_ok());
+    }
+
+    #[test]
+    fn carga_archivo_inexistente_como_lista_vacia() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("connections.json");
+        assert!(load_path(&file).unwrap().is_empty());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn guarda_atomicamente_y_recupera_los_perfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config").join("connections.json");
+        let first = profile("a", "Tienda");
+        let second = profile("b", "Caché");
+
+        store_path(&file, &[first.clone(), second.clone()]).unwrap();
+        assert_eq!(
+            load_path(&file).unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        assert!(!file.with_extension("json.tmp").exists());
+
+        let mut updated = first.clone();
+        updated.host = "db.example".into();
+        store_path(&file, std::slice::from_ref(&updated)).unwrap();
+        assert_eq!(load_path(&file).unwrap(), vec![updated]);
+        assert!(!file.with_extension("json.tmp").exists());
+
+        store_path(&file, &[]).unwrap();
+        assert!(load_path(&file).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rechaza_json_corrupto_en_el_archivo_de_perfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("connections.json");
+        fs::write(&file, b"{ no es json valido").unwrap();
+
+        let error = load_path(&file).unwrap_err();
+        assert!(matches!(error, AppError::Storage(_)));
+        assert!(!error.detail().is_empty());
+
+        let valid = profile("a", "Tienda");
+        store_path(&file, std::slice::from_ref(&valid)).unwrap();
+        assert_eq!(load_path(&file).unwrap(), vec![valid]);
     }
 }

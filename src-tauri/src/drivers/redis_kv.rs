@@ -713,4 +713,45 @@ mod tests {
         assert!(parse_db("-1").is_err());
         assert!(parse_db("abc").is_err());
     }
+
+    #[test]
+    fn divide_argumentos_con_comillas_y_escapes() {
+        assert_eq!(split("").unwrap(), Vec::<String>::new());
+        assert_eq!(split("   \t\n").unwrap(), Vec::<String>::new());
+        assert_eq!(split("GET clave").unwrap(), vec!["GET", "clave"]);
+        assert_eq!(
+            split("  SET   clave   valor  ").unwrap(),
+            vec!["SET", "clave", "valor"]
+        );
+        assert_eq!(
+            split(r#"SET clave "hola mundo""#).unwrap(),
+            vec!["SET", "clave", "hola mundo"]
+        );
+        assert_eq!(
+            split("SET 'clave con espacios' 'valor'").unwrap(),
+            vec!["SET", "clave con espacios", "valor"]
+        );
+        assert_eq!(
+            split(r#"SET clave "a\"b""#).unwrap(),
+            vec!["SET", "clave", "a\"b"]
+        );
+        assert_eq!(
+            split(r#"SET clave "a\\b""#).unwrap(),
+            vec!["SET", "clave", "a\\b"]
+        );
+        assert_eq!(
+            split(r"SET clave 'a\nb'").unwrap(),
+            vec!["SET", "clave", "a\\nb"]
+        );
+        assert_eq!(
+            split(r#"SET "clave"pegada valor"#).unwrap(),
+            vec!["SET", "clavepegada", "valor"]
+        );
+
+        let error = split(r#"GET "sin cierre"#).unwrap_err();
+        assert!(matches!(error, AppError::Invalid(_)));
+        assert!(error.detail().contains("Faltan comillas de cierre"));
+        let error = split("GET 'sin cierre").unwrap_err();
+        assert!(error.detail().contains("Faltan comillas de cierre"));
+    }
 }

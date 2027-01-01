@@ -287,6 +287,37 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml --test multi_database_integration -- --nocapture
       - if: always()
         run: docker rm -f multidb-postgres multidb-mariadb || true
+  coverage:
+    runs-on: ubuntu-22.04
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb
+      - run: npm ci
+      - run: npm run build
+      - name: Instalar cargo-llvm-cov
+        run: command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov --locked
+      - name: Medir cobertura
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lcov --output-path lcov.info
+      - name: Verificar cobertura mínima por archivo
+        run: node scripts/ci/coverage.mjs lcov.info 80
+      - name: Publicar informe de cobertura
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          retention-days: 7
+          if-no-files-found: ignore
   check:
     strategy:
       fail-fast: false

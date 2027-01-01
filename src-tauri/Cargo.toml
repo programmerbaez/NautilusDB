@@ -31,3 +31,7 @@ russh = "0.67"
 pkcs8 = { version = "0.11", features = ["encryption", "pem", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 futures-util = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

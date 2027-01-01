@@ -801,4 +801,80 @@ mod tests {
         );
         assert_eq!(iso_datetime("2026-12-30", false), "2026-12-30");
     }
+
+    #[test]
+    fn convierte_enteros_fuera_de_precision_javascript_a_texto() {
+        assert_eq!(safe_numbers(serde_json::json!(42)), serde_json::json!(42));
+        assert_eq!(safe_numbers(serde_json::json!(1.5)), serde_json::json!(1.5));
+        assert_eq!(
+            safe_numbers(serde_json::json!("texto")),
+            serde_json::json!("texto")
+        );
+        assert_eq!(safe_numbers(Value::Null), Value::Null);
+        assert_eq!(
+            safe_numbers(serde_json::json!(true)),
+            serde_json::json!(true)
+        );
+
+        let limit = (1u64 << 53) as i64;
+        assert_eq!(
+            safe_numbers(serde_json::json!(limit)),
+            serde_json::json!(limit)
+        );
+        assert_eq!(
+            safe_numbers(serde_json::json!(-limit)),
+            serde_json::json!(-limit)
+        );
+        assert_eq!(
+            safe_numbers(serde_json::json!(limit + 1)),
+            serde_json::json!((limit + 1).to_string())
+        );
+        assert_eq!(
+            safe_numbers(serde_json::json!(-limit - 1)),
+            serde_json::json!((-limit - 1).to_string())
+        );
+        assert_eq!(
+            safe_numbers(serde_json::json!(u64::MAX)),
+            serde_json::json!(u64::MAX.to_string())
+        );
+
+        let nested = serde_json::json!({
+            "grande": u64::MAX,
+            "pequeno": 7,
+            "lista": [limit + 1, -limit - 1, "ok"]
+        });
+        assert_eq!(
+            safe_numbers(nested),
+            serde_json::json!({
+                "grande": u64::MAX.to_string(),
+                "pequeno": 7,
+                "lista": [(limit + 1).to_string(), (-limit - 1).to_string(), "ok"]
+            })
+        );
+    }
+
+    #[test]
+    fn pagina_sin_desbordar_y_trunca_sin_marcar_mas_paginas() {
+        let mut exact = Page::server(2);
+        exact.rows = vec![vec![Cell::Null], vec![Cell::Null]];
+        assert!(!exact.full());
+        let QueryResult::Table { rows, has_more, .. } = exact.finish(true) else {
+            panic!("se esperaba tabla");
+        };
+        assert_eq!(rows.len(), 2);
+        assert!(!has_more);
+
+        let overflow = Page::new(usize::MAX, 500);
+        assert_eq!(overflow.skip, usize::MAX);
+        assert!(!overflow.full());
+
+        let mut non_pageable = Page::server(1);
+        non_pageable.rows = vec![vec![Cell::Null], vec![Cell::Null]];
+        assert!(non_pageable.full());
+        let QueryResult::Table { rows, has_more, .. } = non_pageable.finish(false) else {
+            panic!("se esperaba tabla");
+        };
+        assert_eq!(rows.len(), 1);
+        assert!(!has_more);
+    }
 }

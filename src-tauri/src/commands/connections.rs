@@ -30,6 +30,12 @@ fn resolve(given: Option<String>, id: &str, key: &str) -> Result<Option<String>>
     }
 }
 
+/// Normaliza los metadatos de UI y valida el perfil antes de guardarlo.
+fn prepare_profile(profile: &mut ConnectionProfile) -> Result<()> {
+    profiles::normalize(profile);
+    profiles::validate(profile)
+}
+
 async fn close(state: &AppState, id: &str) -> bool {
     let driver = state.active.lock().await.remove(id);
     if let Some(driver) = driver {
@@ -67,8 +73,7 @@ pub async fn save_profile(
     tls_key_passphrase: Option<String>,
 ) -> Result<ConnectionProfile> {
     let result: Result<ConnectionProfile> = async {
-        profiles::normalize(&mut profile);
-        profiles::validate(&profile)?;
+        prepare_profile(&mut profile)?;
         let _guard = state.profiles.lock().await;
         let mut all = profiles::load(&app)?;
         if profile.id.is_empty() {
@@ -505,4 +510,80 @@ pub async fn select_database(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: "pg".into(),
+            name: "Tienda".into(),
+            engine: Engine::Postgresql,
+            host: "localhost".into(),
+            port: 5432,
+            database: "shop".into(),
+            user: "postgres".into(),
+            ssl_mode: SslMode::Disable,
+            tls_ca_path: String::new(),
+            tls_client_cert_path: String::new(),
+            tls_client_key_path: String::new(),
+            tls_verify_hostname: true,
+            ssh: None,
+            read_only: false,
+            group: String::new(),
+            color: String::new(),
+            order: 0,
+            timeout_secs: 60,
+        }
+    }
+
+    #[test]
+    fn construye_claves_de_secretos_por_perfil() {
+        assert_eq!(ssh_key("pg"), "pg:ssh");
+        assert_eq!(tls_key("pg"), "pg:tls");
+    }
+
+    #[test]
+    fn resuelve_secretos_recibidos_sin_tocar_el_llavero() {
+        assert_eq!(
+            resolve(Some("secreto".into()), "pg", &ssh_key("pg")).unwrap(),
+            Some("secreto".into())
+        );
+        assert_eq!(
+            resolve(Some(String::new()), "pg", &ssh_key("pg")).unwrap(),
+            None
+        );
+        assert_eq!(resolve(None, "", &ssh_key("")).unwrap(), None);
+    }
+
+    #[test]
+    fn prepara_y_valida_perfiles_antes_de_guardar() {
+        let mut valid = profile();
+        valid.group = "  Ventas  ".into();
+        valid.color = " BLUE ".into();
+        prepare_profile(&mut valid).unwrap();
+        assert_eq!(valid.group, "Ventas");
+        assert_eq!(valid.color, "blue");
+
+        let mut blank_host = profile();
+        blank_host.host = "  ".into();
+        let error = prepare_profile(&mut blank_host).unwrap_err();
+        assert!(matches!(error, AppError::Invalid(_)));
+        assert!(error.detail().contains("campos obligatorios"));
+
+        let mut mongo_prefer = profile();
+        mongo_prefer.engine = Engine::Mongodb;
+        mongo_prefer.ssl_mode = SslMode::Prefer;
+        let error = prepare_profile(&mut mongo_prefer).unwrap_err();
+        assert!(error.detail().contains("Preferir SSL"));
+
+        let mut sqlite = profile();
+        sqlite.engine = Engine::Sqlite;
+        sqlite.host = String::new();
+        sqlite.user = String::new();
+        sqlite.database = "/tmp/test.sqlite".into();
+        prepare_profile(&mut sqlite).unwrap();
+    }
 }

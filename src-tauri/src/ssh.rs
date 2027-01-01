@@ -39,7 +39,7 @@ fn failed(e: impl std::fmt::Display) -> AppError {
     AppError::Ssh(e.to_string())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct HostKeyInfo {
     host: String,
     port: u16,
@@ -64,7 +64,7 @@ impl HostKeyInfo {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum HostCheckOutcome {
     Checking,
     Known,
@@ -681,5 +681,204 @@ impl Tunnel {
 
     pub fn map_error(&self, error: AppError) -> AppError {
         self.shared.error_for(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::parse_public_key_base64;
+
+    const KEY_A: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+    const KEY_B: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X";
+
+    fn public_key(encoded: &str) -> PublicKey {
+        parse_public_key_base64(encoded).unwrap()
+    }
+
+    fn server_key(encoded: &str) -> PublicKeyOrCertificate {
+        PublicKeyOrCertificate::PublicKey {
+            key: public_key(encoded),
+            hash_alg: Some(HashAlg::Sha256),
+        }
+    }
+
+    fn host_info(encoded: &str) -> HostKeyInfo {
+        let key = public_key(encoded);
+        HostKeyInfo {
+            host: "localhost".into(),
+            port: 2222,
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+            algorithm: key.algorithm().as_str().to_string(),
+            key,
+        }
+    }
+
+    fn check_for(known_hosts: &Path, trusted: Option<&str>) -> HostCheck {
+        HostCheck {
+            host: "localhost".into(),
+            port: 2222,
+            known_hosts: known_hosts.to_path_buf(),
+            trusted_fingerprint: trusted.map(str::to_string),
+            outcome: Arc::new(StdMutex::new(HostCheckOutcome::Checking)),
+        }
+    }
+
+    fn outcome(check: &HostCheck) -> HostCheckOutcome {
+        check.outcome.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn acepta_clave_registrada_y_detecta_cambio_en_known_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let known_hosts = dir.path().join("known_hosts");
+        std::fs::write(
+            &known_hosts,
+            format!("[localhost]:2222 ssh-ed25519 {KEY_A}\n"),
+        )
+        .unwrap();
+
+        let mut known = check_for(&known_hosts, None);
+        let accepted = client::Handler::check_server_key(&mut known, &server_key(KEY_A))
+            .await
+            .unwrap();
+        assert!(accepted);
+        assert!(matches!(outcome(&known), HostCheckOutcome::Known));
+
+        let mut changed = check_for(&known_hosts, None);
+        let accepted = client::Handler::check_server_key(&mut changed, &server_key(KEY_B))
+            .await
+            .unwrap();
+        assert!(!accepted);
+        match outcome(&changed) {
+            HostCheckOutcome::Changed(info) => {
+                assert_eq!(info.fingerprint, host_info(KEY_B).fingerprint);
+                assert_eq!(info.algorithm, "ssh-ed25519");
+            }
+            other => panic!("se esperaba Changed, se obtuvo {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn desconocido_acepta_solo_la_huella_confirmada() {
+        let dir = tempfile::tempdir().unwrap();
+        let known_hosts = dir.path().join("known_hosts");
+
+        let mut unknown = check_for(&known_hosts, None);
+        let accepted = client::Handler::check_server_key(&mut unknown, &server_key(KEY_A))
+            .await
+            .unwrap();
+        assert!(!accepted);
+        let HostCheckOutcome::Unknown(info) = outcome(&unknown) else {
+            panic!("se esperaba Unknown");
+        };
+        assert_eq!(info.host, "localhost");
+        assert_eq!(info.port, 2222);
+        assert_eq!(info.public_info().fingerprint, host_info(KEY_A).fingerprint);
+
+        let trusted_fingerprint = host_info(KEY_A).fingerprint;
+        let mut trusted = check_for(&known_hosts, Some(&trusted_fingerprint));
+        let accepted = client::Handler::check_server_key(&mut trusted, &server_key(KEY_A))
+            .await
+            .unwrap();
+        assert!(accepted);
+        assert!(matches!(outcome(&trusted), HostCheckOutcome::Trusted(_)));
+
+        let other_fingerprint = host_info(KEY_B).fingerprint;
+        let mut mismatch = check_for(&known_hosts, Some(&other_fingerprint));
+        let accepted = client::Handler::check_server_key(&mut mismatch, &server_key(KEY_A))
+            .await
+            .unwrap();
+        assert!(!accepted);
+        assert!(matches!(outcome(&mismatch), HostCheckOutcome::Mismatch));
+    }
+
+    #[tokio::test]
+    async fn known_hosts_invalido_devuelve_error_controlado() {
+        let dir = tempfile::tempdir().unwrap();
+        let known_hosts = dir.path().join("known_hosts");
+        std::fs::write(&known_hosts, "[localhost]:2222 ssh-ed25519 no-es-base64\n").unwrap();
+
+        let mut check = check_for(&known_hosts, None);
+        let accepted = client::Handler::check_server_key(&mut check, &server_key(KEY_A))
+            .await
+            .unwrap();
+        assert!(!accepted);
+        match outcome(&check) {
+            HostCheckOutcome::Failed(message) => assert!(message.contains("known_hosts")),
+            other => panic!("se esperaba Failed, se obtuvo {other:?}"),
+        }
+    }
+
+    #[test]
+    fn traduce_estados_de_verificacion_a_errores_de_aplicacion() {
+        let info = host_info(KEY_A);
+        let unknown = host_error(
+            &HostCheckOutcome::Unknown(info.clone()),
+            russh::Error::Disconnect,
+        );
+        match unknown {
+            AppError::SshHostUnknown(public) => {
+                assert_eq!(public.host, "localhost");
+                assert_eq!(public.port, 2222);
+                assert_eq!(public.fingerprint, info.fingerprint);
+                assert_eq!(public.algorithm, "ssh-ed25519");
+            }
+            other => panic!("se esperaba SshHostUnknown, se obtuvo {other:?}"),
+        }
+
+        let changed = host_error(
+            &HostCheckOutcome::Changed(info.clone()),
+            russh::Error::Disconnect,
+        );
+        assert!(matches!(changed, AppError::SshHostChanged(_)));
+
+        let mismatch = host_error(&HostCheckOutcome::Mismatch, russh::Error::Disconnect);
+        assert!(mismatch.detail().contains("huella confirmada"));
+
+        let unsupported = host_error(&HostCheckOutcome::Unsupported, russh::Error::Disconnect);
+        assert!(unsupported.detail().contains("certificado de host"));
+
+        let failed = host_error(
+            &HostCheckOutcome::Failed("fallo concreto".into()),
+            russh::Error::Disconnect,
+        );
+        assert_eq!(failed.detail(), "fallo concreto");
+
+        let fallback = host_error(&HostCheckOutcome::Known, russh::Error::Disconnect);
+        assert!(fallback.detail().contains("Disconnected"));
+    }
+
+    #[test]
+    fn compara_huellas_ignorando_mayusculas_y_espacios() {
+        let info = host_info(KEY_A);
+        assert!(info.matches(&info.fingerprint));
+        assert!(info.matches(&format!("  {}  ", info.fingerprint.to_uppercase())));
+        assert!(!info.matches(&host_info(KEY_B).fingerprint));
+    }
+
+    #[test]
+    fn expande_home_en_rutas_conocidas() {
+        assert_eq!(
+            expand_home("/tmp/known_hosts"),
+            PathBuf::from("/tmp/known_hosts")
+        );
+        assert_eq!(
+            expand_home("relativa/known_hosts"),
+            PathBuf::from("relativa/known_hosts")
+        );
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        if let Some(home) = home {
+            let home = PathBuf::from(home);
+            assert_eq!(expand_home("~"), home);
+            assert_eq!(
+                expand_home("~/.ssh/known_hosts"),
+                home.join(".ssh").join("known_hosts")
+            );
+            assert_eq!(
+                default_known_hosts_path().unwrap(),
+                home.join(".ssh").join("known_hosts")
+            );
+        }
     }
 }
