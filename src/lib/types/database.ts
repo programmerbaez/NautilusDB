@@ -114,18 +114,27 @@ export interface ExportPayload {
   rowCount: number;
 }
 
+export type TableQueryResult = {
+  type: 'table';
+  columns: ColumnMeta[];
+  rows: Cell[][];
+  affected: number;
+  hasMore: boolean;
+  edit?: TableEdit | null;
+};
+
+export type DocumentsQueryResult = {
+  type: 'documents';
+  documents: unknown[];
+  hasMore: boolean;
+  edit?: DocumentEdit | null;
+};
+
+export type SingleQueryResult = TableQueryResult | DocumentsQueryResult;
+
 export type QueryResult =
+  | SingleQueryResult
   | {
-      type: 'table';
-      columns: ColumnMeta[];
-      rows: Cell[][];
-      affected: number;
-      hasMore: boolean;
-      edit?: TableEdit | null;
-    }
-  | {
-      type: 'documents';
-      documents: unknown[];
-      hasMore: boolean;
-      edit?: DocumentEdit | null;
+      type: 'multi';
+      results: SingleQueryResult[];
     };

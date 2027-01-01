@@ -4,9 +4,12 @@ import {
   HISTORY_FORMAT,
   HISTORY_VERSION,
   buildHistoryExport,
+  filterHistory,
   isHistoryExpired,
   sanitizeHistory,
+  searchHistory,
   serializeHistory,
+  toggleHistoryFavorite,
   type HistoryEntry
 } from '../src/lib/history/history';
 import { REDACTED, hasSecret, redactSecrets } from '../src/lib/security/secrets';
@@ -131,4 +134,90 @@ test('la exportación incluye formato, versión, fecha y consultas redactadas', 
   const serialized = serializeHistory(entries, now);
   expect(serialized).toBe(JSON.stringify(exported, null, 2));
   expect(serialized).toContain(`${REDACTED}`);
+});
+
+
+test('filterHistory busca por texto, rango de fecha y favoritos', () => {
+  const now = Date.UTC(2026, 11, 31, 12);
+  const entries: HistoryEntry[] = [
+    { profileId: 'pg', query: 'SELECT * FROM orders', at: now - 1_000, favorite: true },
+    { profileId: 'pg', query: 'SELECT * FROM customers', at: now - 2 * DAY_MS },
+    { profileId: 'pg', query: 'SELECT count(*) FROM orders', at: now - 10 * DAY_MS },
+    { profileId: 'redis', query: 'GET orders:1', at: now - 60 * DAY_MS }
+  ];
+
+  expect(filterHistory(entries, { now })).toEqual(entries);
+  expect(filterHistory(entries, { now, search: 'orders' })).toEqual([
+    entries[0],
+    entries[2],
+    entries[3]
+  ]);
+  expect(filterHistory(entries, { now, search: '  ORDERS  ' })).toHaveLength(3);
+  expect(filterHistory(entries, { now, search: 'no-existe' })).toEqual([]);
+  expect(searchHistory(entries, 'customers')).toEqual([entries[1]]);
+
+  expect(filterHistory(entries, { now, range: 'day' })).toEqual([entries[0]]);
+  expect(filterHistory(entries, { now, range: 'week' })).toEqual([entries[0], entries[1]]);
+  expect(filterHistory(entries, { now, range: 'month' })).toEqual([
+    entries[0],
+    entries[1],
+    entries[2]
+  ]);
+  expect(filterHistory(entries, { now, range: 'all' })).toEqual(entries);
+
+  expect(filterHistory(entries, { now, favoritesOnly: true })).toEqual([entries[0]]);
+  expect(filterHistory(entries, { now, range: 'week', search: 'orders', favoritesOnly: true })).toEqual([
+    entries[0]
+  ]);
+  expect(filterHistory(entries, { now, range: 'week', search: 'orders', favoritesOnly: false })).toEqual([
+    entries[0],
+    entries[2],
+    entries[3]
+  ].filter((entry) => entry.at >= now - 7 * DAY_MS));
+  expect(entries[0]).toEqual({ profileId: 'pg', query: 'SELECT * FROM orders', at: now - 1_000, favorite: true });
+  expect('favorite' in entries[1]).toBe(false);
+});
+
+test('los favoritos se conservan al sanear, exportar y alternar', () => {
+  const now = Date.UTC(2026, 11, 31, 12);
+  const at = now - 5_000;
+  const entries = [
+    { profileId: 'pg', query: 'SELECT 1', at, favorite: true },
+    { profileId: 'pg', query: 'SELECT 2', at, favorite: false }
+  ];
+  expect(sanitizeHistory(entries, { now, limit: 10, retentionDays: 30 })).toEqual([
+    { profileId: 'pg', query: 'SELECT 1', at, favorite: true },
+    { profileId: 'pg', query: 'SELECT 2', at }
+  ]);
+
+  const exported = buildHistoryExport(
+    [
+      { profileId: 'pg', query: 'SELECT 1', at, favorite: true },
+      { profileId: 'pg', query: 'SELECT 2', at }
+    ],
+    new Date('2027-01-01T10:00:00.000Z')
+  );
+  expect(exported.entries[0]).toEqual({
+    profileId: 'pg',
+    query: 'SELECT 1',
+    at: new Date(at).toISOString(),
+    favorite: true
+  });
+  expect('favorite' in exported.entries[1]).toBe(false);
+
+  const started = toggleHistoryFavorite(
+    [
+      { profileId: 'pg', query: 'SELECT 1', at },
+      { profileId: 'redis', query: 'SELECT 1', at }
+    ],
+    'pg',
+    'SELECT 1'
+  );
+  expect(started[0]).toEqual({ profileId: 'pg', query: 'SELECT 1', at, favorite: true });
+  expect('favorite' in started[1]).toBe(false);
+
+  const stopped = toggleHistoryFavorite(started, 'pg', 'SELECT 1');
+  expect(stopped[0]).toEqual({ profileId: 'pg', query: 'SELECT 1', at });
+  expect('favorite' in stopped[0]).toBe(false);
+  expect(toggleHistoryFavorite(started, 'pg', 'SELECT 9')).toEqual(started);
 });

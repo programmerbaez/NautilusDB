@@ -13,8 +13,8 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{
-        iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
-        QueryResult,
+        iso_datetime, paginated_sql, single_statement, split_statements, Cell, CellKind,
+        ColumnMeta, Page, QueryResult,
     },
     transfer::{self, ImportFailure, TableColumn},
 };
@@ -221,6 +221,16 @@ impl DatabaseDriver for MySqlDriver {
         let pageable = single_statement(query);
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
+        }
+        if page == 0 {
+            let statements = split_statements(query);
+            if statements.len() > 1 {
+                let mut results = Vec::with_capacity(statements.len());
+                for statement in statements {
+                    results.push(self.execute_query(statement, 0, page_size).await?);
+                }
+                return Ok(QueryResult::Multi { results });
+            }
         }
         if let Some(sql) = paginated_sql(query, page, page_size) {
             match self.run_page(&sql, page, page_size, true, pageable).await {

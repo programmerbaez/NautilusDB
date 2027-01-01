@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import Play from '@lucide/svelte/icons/play';
+  import Star from '@lucide/svelte/icons/star';
   import { isTauri } from '@tauri-apps/api/core';
   import { save } from '@tauri-apps/plugin-dialog';
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
@@ -12,6 +14,7 @@
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { resultToJson } from '$lib/results/export';
+  import { filterHistory, type HistoryRange } from '$lib/history/history';
   import ConfirmDeleteDialog from '$lib/components/ui/ConfirmDeleteDialog.svelte';
   import TextEditDialog from '$lib/components/ui/TextEditDialog.svelte';
   import RedisHashDialog from '$lib/components/ui/RedisHashDialog.svelte';
@@ -59,6 +62,9 @@
   let editor: ReturnType<typeof QueryEditor>;
   let section: HTMLElement;
   let showHistory = $state(false);
+  let historySearch = $state('');
+  let historyRange = $state<HistoryRange>('all');
+  let historyFavorites = $state(false);
   let exporting = $state(false);
   let exportingData = $state(false);
   let exportingHistory = $state(false);
@@ -78,22 +84,26 @@
   let redisHashDialog = $state<{ key: string; fields: RedisField[] } | null>(null);
   let redisDelete = $state<{ key: string } | null>(null);
 
-  const tableResult = $derived(tab.result?.type === 'table' ? tab.result : null);
+  const activeResult = $derived(tab.activeResult);
+  const resultCount = $derived(tab.results.length);
+  const isMulti = $derived(tab.result?.type === 'multi');
+  const tableResult = $derived(activeResult?.type === 'table' ? activeResult : null);
   const tableBlocker = $derived.by<TableBlocker | null>(() =>
     tableResult ? tableEditBlocker(tab.profile, tableResult) : null
   );
   const tableEditable = $derived(
-    !!tableResult && !!tableResult.edit && tableBlocker === null
+    !isMulti && !!tableResult && !!tableResult.edit && tableBlocker === null
   );
   const tableReadOnlyReason = $derived.by(() => {
     if (!tableResult) return '';
+    if (isMulti) return t('grid.readOnlyMulti');
     if (tab.profile.readOnly) return t('grid.readOnlyProfile');
     if (tableBlocker === 'view') return t('grid.readOnlyView');
     if (tableBlocker === 'noPk') return t('grid.readOnlyNoPk');
     if (tableBlocker === 'query') return t('grid.readOnlyQuery');
     return '';
   });
-  const documentResult = $derived(tab.result?.type === 'documents' ? tab.result : null);
+  const documentResult = $derived(activeResult?.type === 'documents' ? activeResult : null);
   const documentEdit = $derived(documentResult?.edit ?? null);
   const mongoEdit = $derived(documentEdit?.engine === 'mongo' ? documentEdit : null);
   const redisTarget = $derived(documentEdit?.engine === 'redis' ? documentEdit : null);
@@ -300,15 +310,28 @@
     redisState.bump(tab.profile.id);
     await tab.refresh();
   }
-  const entries = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
+  const profileHistory = $derived(workbench.history.filter((h) => h.profileId === tab.profile.id));
+  const entries = $derived(
+    filterHistory(profileHistory, {
+      search: historySearch,
+      range: historyRange,
+      favoritesOnly: historyFavorites
+    })
+  );
+  const historyRanges = $derived<{ value: HistoryRange; label: string }[]>([
+    { value: 'all', label: t('workspace.historyRange.all') },
+    { value: 'day', label: t('workspace.historyRange.day') },
+    { value: 'week', label: t('workspace.historyRange.week') },
+    { value: 'month', label: t('workspace.historyRange.month') }
+  ]);
+
   async function executeRedis(query: string) {
     await tab.run(query);
     if (!tab.error && redisWriteCommand(query)) redisState.bump(tab.profile.id);
   }
 
-  const run = () => {
+  function runQueryText(query: string) {
     toasts.dismissKind('error');
-    const query = editor.current();
     if (tab.profile.engine === 'redis') {
       const blocked = redisBlockingCommand(query);
       if (blocked) {
@@ -332,7 +355,9 @@
       }
     }
     return tab.run(query);
-  };
+  }
+
+  const run = () => runQueryText(editor.current());
 
   function toggleHistory() {
     showHistory = !showHistory;
@@ -430,7 +455,7 @@
   }
 
   const exportItems = $derived.by(() => {
-    const result = tab.result;
+    const result = activeResult;
     const sqlEnabled =
       result?.type === 'table' && !!tab.profile.engine && isSqlEngine(tab.profile.engine);
     return [
@@ -441,7 +466,7 @@
   });
 
   async function exportData(format: ExportFormat) {
-    const result = tab.result;
+    const result = activeResult;
     if (!result || exportingData || format === 'sql-dump') return;
     exportingData = true;
     toasts.dismissKind('error');
@@ -514,6 +539,33 @@
     await tick();
     editor?.focus();
   }
+
+  async function rerunHistory(query: string) {
+    tab.text = query;
+    showHistory = false;
+    await tick();
+    editor?.focus();
+    runQueryText(query);
+  }
+
+  async function selectResultTab(index: number, focus = false) {
+    tab.selectResult(index);
+    if (!focus) return;
+    await tick();
+    document.getElementById(`${tab.id}-result-tab-${tab.resultIndex}`)?.focus();
+  }
+
+  function onResultTabKeydown(event: KeyboardEvent, index: number) {
+    const count = resultCount;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % count;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + count) % count;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = count - 1;
+    if (next === null) return;
+    event.preventDefault();
+    void selectResultTab(next, true);
+  }
 </script>
 
 <section bind:this={section} id="workspace-panel" aria-labelledby={tab.id}
@@ -545,12 +597,14 @@
         title={t('workspace.exportTitle')} onclick={exportResult}>
         {exporting ? t('workspace.exporting') : t('workspace.export')}
       </button>
-      <ExportMenu items={exportItems} disabled={tab.busy || exportingData || !tab.result}
+      <ExportMenu items={exportItems} disabled={tab.busy || exportingData || !activeResult}
         label={exportingData ? t('workspace.exporting') : t('workspace.exportData')}
         title={t('workspace.exportDataTitle')} onselect={(format) => void exportData(format)} />
-      <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
-      <button type="button" class="btn" disabled={tab.busy || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
-      <button type="button" class="btn" disabled={tab.busy || !tab.result?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>
+      {#if !isMulti}
+        <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
+      {/if}
+      <button type="button" class="btn" disabled={tab.busy || isMulti || tab.page === 0} onclick={() => tab.turn(-1)}>{t('workspace.previous')}</button>
+      <button type="button" class="btn" disabled={tab.busy || isMulti || !activeResult?.hasMore} onclick={() => tab.turn(1)}>{t('workspace.next')}</button>
     </div>
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -560,6 +614,19 @@
       <div class="min-h-0 flex-1 overflow-auto">
         <div class="grid gap-2 border-b border-line p-3">
           <p class="text-muted">{t('workspace.historyPrivacy')}</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="search" class="field min-w-40 flex-1" placeholder={t('workspace.historySearchPlaceholder')}
+              aria-label={t('workspace.historySearchAria')} autocomplete="off" spellcheck="false"
+              bind:value={historySearch} />
+            <div class="w-44">
+              <Select label={t('workspace.historyRange')} value={historyRange} options={historyRanges}
+                onchange={(value) => (historyRange = value)} />
+            </div>
+            <label class="flex min-h-8 items-center gap-1.5 text-sm">
+              <input type="checkbox" bind:checked={historyFavorites} />
+              {t('workspace.historyFavoritesOnly')}
+            </label>
+          </div>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn" disabled={!workbench.history.length || exportingHistory}
               onclick={exportHistory}>
@@ -570,110 +637,145 @@
           </div>
         </div>
         <ul id="history-panel" class="grid gap-0.5 p-2">
-          {#each entries as h (h.at + h.query)}
-            <li><button type="button" class="min-h-8 w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"
-              title={new Date(h.at).toLocaleString()} onclick={() => useHistory(h.query)}>{h.query}</button></li>
+          {#each entries as h (h.profileId + '\u0000' + h.query)}
+            <li class="flex items-center gap-0.5">
+              <button type="button" class="icon-btn" aria-pressed={h.favorite ? 'true' : 'false'}
+                aria-label={h.favorite ? t('workspace.historyUnfavorite', { query: h.query }) : t('workspace.historyFavorite', { query: h.query })}
+                title={h.favorite ? t('workspace.historyUnfavorite', { query: h.query }) : t('workspace.historyFavorite', { query: h.query })}
+                onclick={() => workbench.toggleFavorite(tab.profile.id, h.query)}>
+                <Star size={14} aria-hidden="true" fill={h.favorite ? 'currentColor' : 'none'} />
+              </button>
+              <button type="button" class="min-h-8 min-w-0 flex-1 truncate rounded px-2 py-1 text-left font-mono hover:bg-panel"
+                title={new Date(h.at).toLocaleString()} onclick={() => useHistory(h.query)}>{h.query}</button>
+              <button type="button" class="icon-btn" aria-label={t('workspace.historyRerunQuery', { query: h.query })}
+                title={t('workspace.historyRerun')} onclick={() => void rerunHistory(h.query)}>
+                <Play size={14} aria-hidden="true" />
+              </button>
+            </li>
           {:else}
-            <li><EmptyState text={t('workspace.noHistory')} class="p-2" /></li>
+            <li><EmptyState text={profileHistory.length ? t('workspace.noHistoryMatch') : t('workspace.noHistory')} class="p-2" /></li>
           {/each}
         </ul>
-        {#if entries.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
+        {#if profileHistory.length}<button type="button" class="btn m-3" onclick={() => workbench.clear(tab.profile.id)}>{t('workspace.clearHistory')}</button>{/if}
       </div>
     {:else}
     {#if tab.busy}
       <div class="min-h-0 flex-1 overflow-auto p-3"><Spinner label={t('workspace.running')} /></div>
     {:else if tab.result}
-      {#if tab.result.hasMore}
-        <p role="status" class="border-b border-line bg-panel px-3 py-1.5 text-muted">
-          {t('workspace.limitNotice', { limit: tab.pageSize })}
-        </p>
-      {/if}
-      {#if tab.result.type === 'table'}
-        {#if tab.result.columns.length}
-          <div class="min-h-0 flex-1">
-            {#key tab.result}
-              <DataGrid columns={tab.result.columns} rows={tab.result.rows}
-                edit={tab.result.edit ?? null} editable={tableEditable}
-                readOnlyReason={tableReadOnlyReason}
-                onupdate={updateRow} oninsert={insertRow} ondelete={deleteRow} />
-            {/key}
-          </div>
-        {:else}
-          <div class="min-h-0 flex-1 overflow-auto">
-            <EmptyState text={t('workspace.noRows', { affected: tab.result.affected })} class="p-3" />
-          </div>
-        {/if}
-      {:else}
-        <div class="flex min-h-0 flex-1 flex-col">
-          {#if mongoEdit && canEditDocuments}
-            <div role="toolbar" aria-label={t('grid.editToolbar')}
-              class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
-              <span class="min-w-0 truncate text-xs text-muted">
-                {t('grid.documentsTarget', { collection: `${mongoEdit.database}.${mongoEdit.collection}` })}
-              </span>
-              <button type="button" class="btn ml-auto" onclick={openMongoInsert}>
-                {t('grid.insertDocument')}
-              </button>
-            </div>
-          {:else if tab.profile.readOnly && (mongoEdit || redisTarget)}
-            <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
-              {t('grid.readOnlyProfile')}
-            </p>
-          {:else if redisTarget && canEditDocuments}
-            <div role="toolbar" aria-label={t('grid.editToolbar')}
-              class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
-              <span class="min-w-0 truncate font-mono text-xs text-muted" title={redisTarget.key}>
-                {redisTarget.key}
-              </span>
-              {#if redisTarget.kind === 'string'}
-                <button type="button" class="btn ml-auto" onclick={openRedisString}>
-                  {t('grid.editValue')}
-                </button>
-              {:else if redisTarget.kind === 'hash'}
-                <button type="button" class="btn ml-auto" onclick={openRedisHash}>
-                  {t('grid.editHash')}
-                </button>
-              {/if}
-              <button type="button" class={redisTarget.kind === 'string' || redisTarget.kind === 'hash' ? 'btn' : 'btn ml-auto'}
-                onclick={() => (redisDelete = { key: redisTarget.key })}>
-                {t('grid.deleteKey')}
-              </button>
-            </div>
-            {#if redisTarget.kind !== 'string' && redisTarget.kind !== 'hash'}
-              <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
-                {t('grid.redisReadOnlyType', { kind: redisTarget.kind || 'unknown' })}
-              </p>
-            {/if}
-          {/if}
-          <div class="min-h-0 flex-1 overflow-auto p-3">
-            {#key tab.result}
-              {#if tab.profile.engine === 'redis' && redisTarget}
-                <RedisValueView documents={tab.result.documents} kind={redisTarget.kind} keyName={redisTarget.key} />
-              {:else}
-                {#each tab.result.documents as document, i (i)}
-                  <div class="mb-3 grid gap-2">
-                    <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={tab.result.documents.length === 1} />
-                    {#if mongoEdit && canEditDocuments}
-                      <div class="flex flex-wrap gap-2">
-                        <button type="button" class="btn" disabled={!documentIdJson(document)}
-                          onclick={() => openMongoEdit(i, document)}>
-                          {t('grid.editDocument')}
-                        </button>
-                        <button type="button" class="btn" disabled={!documentIdJson(document)}
-                          onclick={() => openMongoDelete(document)}>
-                          {t('grid.deleteDocument')}
-                        </button>
-                      </div>
-                    {/if}
-                  </div>
-                {:else}
-                  <EmptyState text={t('workspace.noResults')} />
-                {/each}
-              {/if}
-            {/key}
-          </div>
+      {#if resultCount > 1}
+        <div role="tablist" aria-label={t('workspace.resultsTabsAria')}
+          class="flex shrink-0 flex-wrap gap-1 border-b border-line bg-panel px-2 py-1">
+          {#each tab.results as _, index (index)}
+            <button type="button" role="tab" id={`${tab.id}-result-tab-${index}`}
+              aria-selected={tab.resultIndex === index}
+              aria-controls={`${tab.id}-result-panel`}
+              tabindex={tab.resultIndex === index ? 0 : -1}
+              class="btn min-h-8 {tab.resultIndex === index ? 'border-accent bg-accent/15 text-fg' : ''}"
+              onclick={() => void selectResultTab(index)}
+              onkeydown={(event) => onResultTabKeydown(event, index)}>
+              {t('workspace.resultTab', { index: index + 1 })}
+            </button>
+          {/each}
         </div>
       {/if}
+      <div role={resultCount > 1 ? 'tabpanel' : undefined}
+        id={resultCount > 1 ? `${tab.id}-result-panel` : undefined}
+        aria-labelledby={resultCount > 1 ? `${tab.id}-result-tab-${tab.resultIndex}` : undefined}
+        class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {#if activeResult?.hasMore}
+          <p role="status" class="border-b border-line bg-panel px-3 py-1.5 text-muted">
+            {t('workspace.limitNotice', { limit: tab.pageSize })}
+          </p>
+        {/if}
+        {#if tableResult}
+          {#if tableResult.columns.length}
+            <div class="min-h-0 flex-1">
+              {#key activeResult}
+                <DataGrid columns={tableResult.columns} rows={tableResult.rows}
+                  edit={tableResult.edit ?? null} editable={tableEditable}
+                  readOnlyReason={tableReadOnlyReason}
+                  onupdate={updateRow} oninsert={insertRow} ondelete={deleteRow} />
+              {/key}
+            </div>
+          {:else}
+            <div class="min-h-0 flex-1 overflow-auto">
+              <EmptyState text={t('workspace.noRows', { affected: tableResult.affected })} class="p-3" />
+            </div>
+          {/if}
+        {:else if documentResult}
+          <div class="flex min-h-0 flex-1 flex-col">
+            {#if mongoEdit && canEditDocuments}
+              <div role="toolbar" aria-label={t('grid.editToolbar')}
+                class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+                <span class="min-w-0 truncate text-xs text-muted">
+                  {t('grid.documentsTarget', { collection: `${mongoEdit.database}.${mongoEdit.collection}` })}
+                </span>
+                <button type="button" class="btn ml-auto" onclick={openMongoInsert}>
+                  {t('grid.insertDocument')}
+                </button>
+              </div>
+            {:else if tab.profile.readOnly && (mongoEdit || redisTarget)}
+              <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
+                {t('grid.readOnlyProfile')}
+              </p>
+            {:else if redisTarget && canEditDocuments}
+              <div role="toolbar" aria-label={t('grid.editToolbar')}
+                class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+                <span class="min-w-0 truncate font-mono text-xs text-muted" title={redisTarget.key}>
+                  {redisTarget.key}
+                </span>
+                {#if redisTarget.kind === 'string'}
+                  <button type="button" class="btn ml-auto" onclick={openRedisString}>
+                    {t('grid.editValue')}
+                  </button>
+                {:else if redisTarget.kind === 'hash'}
+                  <button type="button" class="btn ml-auto" onclick={openRedisHash}>
+                    {t('grid.editHash')}
+                  </button>
+                {/if}
+                <button type="button" class={redisTarget.kind === 'string' || redisTarget.kind === 'hash' ? 'btn' : 'btn ml-auto'}
+                  onclick={() => (redisDelete = { key: redisTarget.key })}>
+                  {t('grid.deleteKey')}
+                </button>
+              </div>
+              {#if redisTarget.kind !== 'string' && redisTarget.kind !== 'hash'}
+                <p role="status" class="shrink-0 border-b border-line bg-panel px-3 py-1.5 text-xs text-muted">
+                  {t('grid.redisReadOnlyType', { kind: redisTarget.kind || 'unknown' })}
+                </p>
+              {/if}
+            {/if}
+            <div class="min-h-0 flex-1 overflow-auto p-3">
+              {#key activeResult}
+                {#if tab.profile.engine === 'redis' && redisTarget}
+                  <RedisValueView documents={documentResult.documents} kind={redisTarget.kind} keyName={redisTarget.key} />
+                {:else}
+                  {#each documentResult.documents as document, i (i)}
+                    <div class="mb-3 grid gap-2">
+                      <JsonTree name={String(tab.page * tab.pageSize + i + 1)} value={document} open={documentResult.documents.length === 1} />
+                      {#if mongoEdit && canEditDocuments}
+                        <div class="flex flex-wrap gap-2">
+                          <button type="button" class="btn" disabled={!documentIdJson(document)}
+                            onclick={() => openMongoEdit(i, document)}>
+                            {t('grid.editDocument')}
+                          </button>
+                          <button type="button" class="btn" disabled={!documentIdJson(document)}
+                            onclick={() => openMongoDelete(document)}>
+                            {t('grid.deleteDocument')}
+                          </button>
+                        </div>
+                      {/if}
+                    </div>
+                  {:else}
+                    <EmptyState text={t('workspace.noResults')} />
+                  {/each}
+                {/if}
+              {/key}
+            </div>
+          </div>
+        {:else}
+          <div class="min-h-0 flex-1 overflow-auto p-3"><EmptyState text={t('workspace.noResults')} /></div>
+        {/if}
+      </div>
     {/if}
     {/if}
   </div>

@@ -11,9 +11,7 @@ test('enlace de salto, etiqueta del editor y atajo para ejecutar', async ({ page
   await page.keyboard.press('Tab');
   const skip = page.getByRole('link', { name: 'Saltar al contenido principal' });
   await expect(skip).toBeFocused();
-  const skipBox = await skip.boundingBox();
-  expect(skipBox).not.toBeNull();
-  expect(skipBox!.y).toBeGreaterThanOrEqual(0);
+  await expect.poll(async () => (await skip.boundingBox())?.y ?? -1).toBeGreaterThanOrEqual(0);
 
   await page.keyboard.press('Enter');
   await expect(page.locator('#main-content')).toBeFocused();

@@ -156,6 +156,39 @@ export function destructiveKind(sql: string): DestructiveKind | null {
   return null;
 }
 
+const READ_ONLY_KEYWORDS = new Set([
+  'SELECT',
+  'SHOW',
+  'VALUES',
+  'TABLE',
+  'DESCRIBE',
+  'DESC'
+]);
+
+function isReadOnlyStatement(statement: Token[]): boolean {
+  const top = statement.filter((token) => token.word && token.depth === 0);
+  if (!top.length) return false;
+  if (top[0].word === 'WITH') {
+    if (
+      statement.some(
+        (token) =>
+          token.word !== null &&
+          ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(token.word)
+      )
+    ) {
+      return false;
+    }
+    return top.some((token) => READ_ONLY_KEYWORDS.has(token.word ?? ''));
+  }
+  return READ_ONLY_KEYWORDS.has(top[0].word ?? '');
+}
+
+/** Todas las sentencias son lecturas, seguras para reejecutarse automáticamente. */
+export function isReadOnlySql(sql: string): boolean {
+  const statements = splitStatements(tokenize(sql));
+  return statements.length > 0 && statements.every(isReadOnlyStatement);
+}
+
 export function isSqlEngine(engine: string): engine is SqlEngine {
   return engine === 'postgresql' || engine === 'mariadb' || engine === 'sqlite';
 }

@@ -91,7 +91,7 @@ test('las consultas con secretos no se guardan y se purgan del historial existen
   });
   await page.reload();
   await expect(page.locator('header')).toBeVisible();
-  await openWorkspace(page);
+  await expect(page.getByRole('button', { name: 'Historial', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Historial', exact: true }).click();
   const after = await page.evaluate(
     () => JSON.parse(localStorage.getItem('nautilus.history') ?? '[]') as { query: string }[]

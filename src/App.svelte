@@ -9,6 +9,7 @@
   import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
   import SettingsDialog from '$lib/components/layout/SettingsDialog.svelte';
   import HelpDialog from '$lib/components/layout/HelpDialog.svelte';
+  import CloseTabDialog from '$lib/components/layout/CloseTabDialog.svelte';
   import { t } from '$lib/i18n';
   import { getAppInfo } from '$lib/services/tauri-bridge';
   import { theme, type ThemePreference } from '$lib/stores/theme.svelte';
@@ -34,6 +35,10 @@
     return () => clearTimeout(timer);
   });
 
+  $effect(() => {
+    session.persist();
+  });
+
   function skipToContent(event: MouseEvent) {
     event.preventDefault();
     document.getElementById('main-content')?.focus();
@@ -51,7 +56,7 @@
     const tab = session.current;
     if (key === ',') showSettings = true;
     else if (key === 't' && tab) session.add(tab.profile);
-    else if (key === 'w' && e.shiftKey && tab) session.close(tab);
+    else if (key === 'w' && e.shiftKey && tab) session.requestClose(tab);
     else if (key === 'k') document.getElementById('object-filter')?.focus();
     else if (/^[1-9]$/.test(key) && session.tabs[+key - 1]) session.current = session.tabs[+key - 1];
     else return;
@@ -116,6 +121,10 @@
 
 {#if showHelp}
   <HelpDialog onclose={() => (showHelp = false)} />
+{/if}
+
+{#if session.pendingClose}
+  <CloseTabDialog onclose={() => session.cancelClose()} />
 {/if}
 
 <ToastRegion />

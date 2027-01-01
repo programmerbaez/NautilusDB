@@ -11,8 +11,8 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
     query::{
-        iso_datetime, paginated_sql, single_statement, Cell, CellKind, ColumnMeta, Page,
-        QueryResult,
+        iso_datetime, paginated_sql, single_statement, split_statements, Cell, CellKind,
+        ColumnMeta, Page, QueryResult,
     },
     transfer::{self, ImportFailure, TableColumn},
 };
@@ -240,6 +240,16 @@ impl DatabaseDriver for SqliteDriver {
         let pageable = single_statement(query);
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
+        }
+        if page == 0 {
+            let statements = split_statements(query);
+            if statements.len() > 1 {
+                let mut results = Vec::with_capacity(statements.len());
+                for statement in statements {
+                    results.push(self.execute_query(statement, 0, page_size).await?);
+                }
+                return Ok(QueryResult::Multi { results });
+            }
         }
         if let Some(sql) = paginated_sql(query, page, page_size) {
             match self.run_page(&sql, page, page_size, true, pageable).await {
@@ -622,6 +632,27 @@ mod tests {
             .execute_query("SELECT 1; SELECT 2", 1, 100)
             .await
             .is_err());
+
+        let multi = driver
+            .execute_query(
+                "UPDATE items SET label = 'script' WHERE id = 2; SELECT label FROM items WHERE id = 2; -- fin",
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+        let QueryResult::Multi { results } = multi else {
+            panic!("se esperaba un resultado múltiple");
+        };
+        assert_eq!(results.len(), 2);
+        let QueryResult::Table { affected, .. } = &results[0] else {
+            panic!("se esperaba la actualización");
+        };
+        assert_eq!(*affected, 1);
+        let QueryResult::Table { rows, .. } = &results[1] else {
+            panic!("se esperaba la consulta");
+        };
+        assert_eq!(rows, &vec![vec![Cell::text("script")]]);
 
         let update = driver
             .execute_query("UPDATE items SET label = 'cambiada' WHERE id = 1", 1, 100)

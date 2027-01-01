@@ -8,7 +8,7 @@ use crate::{
     edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
-    query::{valid_page_size, ColumnMeta, QueryResult},
+    query::{split_statements, valid_page_size, ColumnMeta, QueryResult},
     state::AppState,
     transfer,
 };
@@ -54,21 +54,13 @@ pub async fn execute_query(
         .map_err(|_| {
             AppError::Timeout(format!("La consulta superó los {timeout_secs} segundos."))
         })??;
-        if let QueryResult::Table {
-            columns,
-            edit: meta,
-            ..
-        } = &mut result
-        {
-            if meta.is_none() {
-                if let Some((schema, table)) =
-                    edit::simple_select_target(&query, transfer::dialect(driver.engine()))
-                {
-                    if let Ok(Some(info)) = driver.edit_info(&schema, &table).await {
-                        if columns_match(columns, &info) {
-                            *meta = Some(info);
-                        }
-                    }
+        if matches!(result, QueryResult::Table { .. }) {
+            fill_edit(&driver, &query, &mut result).await;
+        } else if let QueryResult::Multi { results } = &mut result {
+            let statements = split_statements(&query);
+            for (index, child) in results.iter_mut().enumerate() {
+                if let Some(statement) = statements.get(index) {
+                    fill_edit(&driver, statement, child).await;
                 }
             }
         }
@@ -89,6 +81,27 @@ pub async fn execute_query(
             "rows" => rows.len(),
             "affected" => affected,
         ),
+        Ok(QueryResult::Multi { results }) => {
+            let rows: usize = results
+                .iter()
+                .map(|item| match item {
+                    QueryResult::Table { rows, .. } => rows.len(),
+                    _ => 0,
+                })
+                .sum();
+            log_event!(
+                log::Level::Info,
+                "query_executed",
+                "profile_id" => id,
+                "duration_ms" => duration_ms,
+                "page" => page,
+                "page_size" => page_size,
+                "timeout_secs" => timeout_secs,
+                "ok" => true,
+                "statements" => results.len(),
+                "rows" => rows,
+            )
+        }
         Ok(QueryResult::Documents { documents, .. }) => log_event!(
             log::Level::Info,
             "query_executed",
@@ -116,6 +129,30 @@ pub async fn execute_query(
         }
     }
     result
+}
+
+async fn fill_edit(driver: &Arc<dyn DatabaseDriver>, query: &str, result: &mut QueryResult) {
+    let QueryResult::Table {
+        columns,
+        edit: meta,
+        ..
+    } = result
+    else {
+        return;
+    };
+    if meta.is_some() {
+        return;
+    }
+    let Some((schema, table)) =
+        edit::simple_select_target(query, transfer::dialect(driver.engine()))
+    else {
+        return;
+    };
+    if let Ok(Some(info)) = driver.edit_info(&schema, &table).await {
+        if columns_match(columns, &info) {
+            *meta = Some(info);
+        }
+    }
 }
 
 fn columns_match(columns: &[ColumnMeta], info: &TableEdit) -> bool {

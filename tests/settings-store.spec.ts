@@ -16,7 +16,7 @@ import {
   type SettingsValues,
   type StorageLike
 } from '../src/lib/stores/settings';
-import { destructiveKind, isSqlEngine } from '../src/lib/sql/destructive';
+import { destructiveKind, isReadOnlySql, isSqlEngine } from '../src/lib/sql/destructive';
 
 function memoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map(Object.entries(initial));
@@ -192,6 +192,22 @@ test('analiza múltiples sentencias y CTE', () => {
   expect(destructiveKind('WITH x AS (SELECT * FROM t WHERE a = 1) UPDATE t SET b = 2')).toBe('update');
   expect(destructiveKind('WITH x AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT id FROM x)')).toBeNull();
   expect(destructiveKind('WITH x AS (SELECT 1) SELECT * FROM x')).toBeNull();
+});
+
+test('isReadOnlySql reconoce lecturas y rechaza escrituras', () => {
+  expect(isReadOnlySql('SELECT * FROM orders')).toBe(true);
+  expect(isReadOnlySql('  -- comentario\n select 1; SELECT 2')).toBe(true);
+  expect(isReadOnlySql("SELECT 'DELETE FROM orders'")).toBe(true);
+  expect(isReadOnlySql('WITH x AS (SELECT 1) SELECT * FROM x')).toBe(true);
+  expect(isReadOnlySql('SHOW TABLES')).toBe(true);
+  expect(isReadOnlySql('VALUES (1)')).toBe(true);
+  expect(isReadOnlySql('SELECT 1; DELETE FROM orders')).toBe(false);
+  expect(isReadOnlySql('DELETE FROM orders WHERE id = 1')).toBe(false);
+  expect(isReadOnlySql('UPDATE orders SET estado = 1 WHERE id = 1')).toBe(false);
+  expect(isReadOnlySql('INSERT INTO orders VALUES (1)')).toBe(false);
+  expect(isReadOnlySql('DROP TABLE orders')).toBe(false);
+  expect(isReadOnlySql('WITH x AS (DELETE FROM orders RETURNING *) SELECT * FROM x')).toBe(false);
+  expect(isReadOnlySql('')).toBe(false);
 });
 
 test('isSqlEngine reconoce solo los motores SQL', () => {

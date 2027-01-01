@@ -17,6 +17,7 @@ import {
 import {
   sanitizeHistory,
   serializeHistory,
+  toggleHistoryFavorite,
   type HistoryEntry
 } from '../history/history';
 import { hasSecret } from '../security/secrets';
@@ -85,8 +86,15 @@ class Workbench {
 
   record(profileId: string, query: string) {
     if (!this.historyEnabled || hasSecret(query)) return;
+    const previous = this.history.find((h) => h.profileId === profileId && h.query === query);
     const rest = this.history.filter((h) => h.profileId !== profileId || h.query !== query);
-    this.applyHistory([{ profileId, query, at: Date.now() }, ...rest]);
+    const entry: HistoryEntry = { profileId, query, at: Date.now() };
+    if (previous?.favorite) entry.favorite = true;
+    this.applyHistory([entry, ...rest]);
+  }
+
+  toggleFavorite(profileId: string, query: string) {
+    this.applyHistory(toggleHistoryFavorite(this.history, profileId, query));
   }
 
   clear(profileId: string) {

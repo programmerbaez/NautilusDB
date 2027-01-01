@@ -168,7 +168,11 @@ test('confirmación de sentencias destructivas activada, cancelada y desactivada
   await expect(reloaded.getByRole('checkbox', { name: 'Confirmar sentencias destructivas' })).not.toBeChecked();
   await page.keyboard.press('Escape');
 
-  await openWorkspace(page);
+  await page.getByRole('button', { name: 'Conectar a Tienda' }).click();
+  await expect(page.getByRole('button', { name: 'Conectar a Tienda' })).toHaveAttribute('aria-current', 'true');
+  await page.getByRole('treeitem', { name: 'orders', exact: true }).click();
+  await expect(page.locator('.cm-content')).toContainText('DELETE FROM orders WHERE id = 1');
+  expect(await calls()).toBe(0);
   await page.evaluate(() => {
     (globalThis as any).__queryCalls = [];
   });

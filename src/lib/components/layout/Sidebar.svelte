@@ -74,6 +74,7 @@
   async function loadInitial() {
     try {
       profiles = await bridge.listProfiles();
+      session.restore(profiles);
     } catch (e) {
       toasts.errorText(errorMessage(e));
     } finally {

@@ -17,6 +17,74 @@ export interface MockOptions {
  * Tauri usados por la interfaz para poder probar sin binario nativo.
  */
 export function mockTauri(options: MockOptions = {}) {
+  function isSqlTrivia(rest: string): boolean {
+    let text = rest;
+    for (;;) {
+      text = text.trimStart();
+      if (!text) return true;
+      if (text.startsWith(';')) {
+        text = text.slice(1);
+        continue;
+      }
+      if (text.startsWith('--')) {
+        const newline = text.indexOf('\n');
+        text = newline < 0 ? '' : text.slice(newline + 1);
+        continue;
+      }
+      if (text.startsWith('/*')) {
+        const end = text.indexOf('*/', 2);
+        if (end < 0) return true;
+        text = text.slice(end + 2);
+        continue;
+      }
+      return false;
+    }
+  }
+
+  function splitSqlStatements(query: string): string[] {
+    const statements: string[] = [];
+    let start = 0;
+    let i = 0;
+    while (i < query.length) {
+      const ch = query[i];
+      if (ch === "'" || ch === '"' || ch === '`') {
+        i += 1;
+        while (i < query.length) {
+          if (query[i] === ch) {
+            if (query[i + 1] === ch) {
+              i += 2;
+              continue;
+            }
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '-' && query[i + 1] === '-') {
+        i += 2;
+        while (i < query.length && query[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === '/' && query[i + 1] === '*') {
+        i += 2;
+        while (i < query.length && !(query[i] === '*' && query[i + 1] === '/')) i += 1;
+        i = i + 1 < query.length ? i + 2 : query.length;
+        continue;
+      }
+      if (ch === ';') {
+        const part = query.slice(start, i).trim();
+        if (part && !isSqlTrivia(part)) statements.push(part);
+        start = i + 1;
+      }
+      i += 1;
+    }
+    const tail = query.slice(start).trim();
+    if (tail && !isSqlTrivia(tail)) statements.push(tail);
+    return statements;
+  }
+
   const delays = options.delays ?? {};
   const profiles: Record<string, any>[] = [
     {
@@ -905,12 +973,14 @@ export function mockTauri(options: MockOptions = {}) {
           timeoutSecs: number;
         }[];
         const timeoutSecs = Number(args.timeoutSecs ?? 60);
-        calls.push({
-          query,
-          page: Number(args.page ?? 0),
-          pageSize: Number(args.pageSize ?? 500),
-          timeoutSecs
-        });
+        if (!args.__multiChild) {
+          calls.push({
+            query,
+            page: Number(args.page ?? 0),
+            pageSize: Number(args.pageSize ?? 500),
+            timeoutSecs
+          });
+        }
         if (/timeout/i.test(query)) {
           throw {
             code: 'timeout',
@@ -1168,6 +1238,23 @@ export function mockTauri(options: MockOptions = {}) {
             action: '',
             detail: ''
           };
+        }
+        if (Number(args.page ?? 0) === 0 && !args.__multiChild) {
+          const statements = splitSqlStatements(query);
+          if (statements.length > 1) {
+            const results = [];
+            for (const statement of statements) {
+              results.push(
+                await invoke('execute_query', {
+                  ...args,
+                  query: statement,
+                  page: 0,
+                  __multiChild: true
+                })
+              );
+            }
+            return { type: 'multi', results };
+          }
         }
         if (/typed/i.test(query)) {
           return {

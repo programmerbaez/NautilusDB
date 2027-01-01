@@ -115,6 +115,9 @@ pub enum QueryResult {
         has_more: bool,
         edit: Option<DocumentEdit>,
     },
+    Multi {
+        results: Vec<QueryResult>,
+    },
 }
 
 /// Acumula solo las filas de la página pedida.
@@ -233,6 +236,25 @@ pub fn single_statement(query: &str) -> bool {
     match first_statement_end(query) {
         None => true,
         Some(end) => is_trivia(&query[end + 1..]),
+    }
+}
+
+/// Divide un script en sentencias no vacías, respetando literales y comentarios.
+pub fn split_statements(mut query: &str) -> Vec<&str> {
+    let mut statements = Vec::new();
+    loop {
+        let Some(end) = first_statement_end(query) else {
+            let part = query.trim();
+            if !part.is_empty() && !is_trivia(part) {
+                statements.push(part);
+            }
+            return statements;
+        };
+        let part = query[..end].trim();
+        if !part.is_empty() && !is_trivia(part) {
+            statements.push(part);
+        }
+        query = &query[end + 1..];
     }
 }
 
@@ -405,6 +427,50 @@ mod tests {
         assert!(paginated_sql("SELECTED FROM t", 0, 100).is_none());
         assert!(paginated_sql("-- nota\nSELECT 1", 0, 100).is_some());
         assert!(paginated_sql("SELECT 1 -- fin", 0, 100).is_some());
+    }
+
+    #[test]
+    fn divide_sentencias_respetando_literales_y_comentarios() {
+        assert_eq!(split_statements("SELECT 1"), vec!["SELECT 1"]);
+        assert_eq!(
+            split_statements("SELECT 1; SELECT 2;"),
+            vec!["SELECT 1", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements("SELECT ';' AS sep; -- fin\nSELECT 2"),
+            vec!["SELECT ';' AS sep", "-- fin\nSELECT 2"]
+        );
+        assert_eq!(
+            split_statements("SELECT 1 /* ; */; SELECT 2"),
+            vec!["SELECT 1 /* ; */", "SELECT 2"]
+        );
+        assert!(split_statements(" ; -- nada\n/* x */ ").is_empty());
+    }
+
+    #[test]
+    fn serializa_resultado_multi() {
+        let table = QueryResult::Table {
+            columns: vec![],
+            rows: vec![],
+            affected: 0,
+            has_more: false,
+            edit: None,
+        };
+        let value = serde_json::to_value(QueryResult::Multi {
+            results: vec![
+                table,
+                QueryResult::Table {
+                    columns: vec![],
+                    rows: vec![],
+                    affected: 0,
+                    has_more: false,
+                    edit: None,
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(value["type"], "multi");
+        assert_eq!(value["results"].as_array().unwrap().len(), 2);
     }
 
     #[test]
