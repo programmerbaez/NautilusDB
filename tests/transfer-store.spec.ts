@@ -325,7 +325,7 @@ test('genera SQL citado por motor, INSERT por fila y volcado completo', () => {
   expect(quoteTableRef('orders', 'postgresql', 'public')).toBe('"public"."orders"');
   expect(quoteTableRef('public.orders', 'postgresql', null)).toBe('"public"."orders"');
   expect(quoteTableRef('orders', 'postgresql', '')).toBe('"orders"');
-  expect(quoteTableRef('orders', 'mariadb', 'shop')).toBe('`orders`');
+  expect(quoteTableRef('orders', 'mariadb', 'shop')).toBe('`shop`.`orders`');
   expect(quoteTableRef('orders', 'sqlite', 'main')).toBe('"orders"');
 
   expect(sqlLiteral({ kind: 'null' }, 'sqlite')).toBe('NULL');
@@ -360,8 +360,8 @@ test('genera SQL citado por motor, INSERT por fila y volcado completo', () => {
       'INSERT INTO "public"."orders" ("id", "cliente") VALUES (2, NULL);\n'
   );
   expect(tableToSqlInserts(sqlColumns, sqlRows, 'orders', 'mariadb', 'shop')).toBe(
-    'INSERT INTO `orders` (`id`, `cliente`) VALUES (1, \'Ana\');\n' +
-      'INSERT INTO `orders` (`id`, `cliente`) VALUES (2, NULL);\n'
+    'INSERT INTO `shop`.`orders` (`id`, `cliente`) VALUES (1, \'Ana\');\n' +
+      'INSERT INTO `shop`.`orders` (`id`, `cliente`) VALUES (2, NULL);\n'
   );
   expect(tableToSqlInserts(sqlColumns, sqlRows, 'orders', 'sqlite', 'main')).toBe(
     'INSERT INTO "orders" ("id", "cliente") VALUES (1, \'Ana\');\n' +

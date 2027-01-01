@@ -228,6 +228,17 @@ impl DatabaseDriver for MySqlDriver {
             .collect()
     }
 
+    async fn list_databases(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT CAST(schema_name AS CHAR) FROM information_schema.schemata \
+             WHERE schema_name NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
+             ORDER BY 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
     async fn execute_query(
         &self,
         query: &str,

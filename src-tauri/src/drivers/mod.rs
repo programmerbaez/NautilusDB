@@ -39,6 +39,10 @@ pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     async fn ping(&self) -> Result<()>;
     async fn list_objects(&self) -> Result<Vec<DbObject>>;
+    /// Bases de datos accesibles desde la conexión activa.
+    async fn list_databases(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     async fn execute_query(
         &self,
         query: &str,
@@ -338,6 +342,9 @@ impl DatabaseDriver for Tunneled {
     }
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
         self.driver.list_objects().await
+    }
+    async fn list_databases(&self) -> Result<Vec<String>> {
+        self.driver.list_databases().await
     }
     async fn execute_query(
         &self,

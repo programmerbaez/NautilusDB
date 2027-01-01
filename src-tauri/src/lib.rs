@@ -55,6 +55,8 @@ pub fn run() {
             connections::test_connection,
             connections::connect,
             connections::disconnect,
+            connections::list_databases,
+            connections::select_database,
             queries::import_sql,
             queries::execute_query,
             queries::default_query,

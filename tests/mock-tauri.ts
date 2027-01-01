@@ -11,6 +11,7 @@ export interface MockOptions {
   readOnly?: boolean;
   editFailure?: string | null;
   mongo?: boolean;
+  mysql?: boolean;
 }
 
 /**
@@ -139,6 +140,24 @@ export function mockTauri(options: MockOptions = {}) {
       readOnly: false
     });
   }
+  if (options.mysql) {
+    profiles.push({
+      id: 'mysql',
+      name: 'Facturación',
+      engine: 'mariadb',
+      host: 'localhost',
+      port: 3306,
+      database: 'billing',
+      user: 'root',
+      sslMode: 'disable',
+      tlsCaPath: '',
+      tlsClientCertPath: '',
+      tlsClientKeyPath: '',
+      tlsVerifyHostname: true,
+      ssh: null,
+      readOnly: false
+    });
+  }
 
   const pgObjects = [
     { schema: 'public', name: 'orders', kind: 'table' },
@@ -147,6 +166,25 @@ export function mockTauri(options: MockOptions = {}) {
     { schema: 'analytics', name: 'daily_revenue', kind: 'table' }
   ];
   const mongoObjects = [{ schema: 'shop', name: 'pedidos', kind: 'collection' }];
+  const pgDatabases = ['shop', 'warehouse'];
+  const pgObjectsByDatabase: Record<string, Record<string, any>[]> = {
+    shop: pgObjects,
+    warehouse: [
+      { schema: 'public', name: 'shipments', kind: 'table' },
+      { schema: 'reporting', name: 'monthly_sales', kind: 'table' },
+      { schema: 'reporting', name: 'sales_summary', kind: 'view' }
+    ]
+  };
+  const mysqlDatabases = ['billing', 'archive'];
+  const mysqlObjectsByDatabase: Record<string, Record<string, any>[]> = {
+    billing: [
+      { schema: 'billing', name: 'invoices', kind: 'table' },
+      { schema: 'billing', name: 'pending_balance', kind: 'view' }
+    ],
+    archive: [{ schema: 'archive', name: 'old_invoices', kind: 'table' }]
+  };
+  let activePgDatabase = 'shop';
+  let activeMysqlDatabase = 'billing';
 
   const orderColumns = [
     { name: 'id', typeName: 'bigint', kind: 'number', nullable: false, primaryKey: true, identity: true },
@@ -949,13 +987,67 @@ export function mockTauri(options: MockOptions = {}) {
       case 'list_profiles':
         return currentProfiles;
       case 'connect':
-        return args.id === 'ios' || args.id === 'redis'
-          ? []
-          : args.id === 'mongo'
-            ? mongoObjects
-            : pgObjects;
+        if (args.id === 'ios' || args.id === 'redis') return [];
+        if (args.id === 'mongo') return mongoObjects;
+        if (args.id === 'mysql') {
+          const configured = String(currentProfiles.find((p) => p.id === 'mysql')?.database ?? 'billing');
+          activeMysqlDatabase = configured in mysqlObjectsByDatabase ? configured : 'billing';
+          return clone(mysqlObjectsByDatabase[activeMysqlDatabase]);
+        }
+        if (args.id === 'pg') {
+          const configured = String(currentProfiles.find((p) => p.id === 'pg')?.database ?? 'shop');
+          activePgDatabase = configured in pgObjectsByDatabase ? configured : 'shop';
+          return clone(pgObjectsByDatabase[activePgDatabase]);
+        }
+        return clone(pgObjects);
       case 'disconnect':
         return null;
+      case 'list_databases':
+        if (args.id === 'pg') return clone(pgDatabases);
+        if (args.id === 'mysql') return clone(mysqlDatabases);
+        return [];
+      case 'select_database': {
+        const database = String(args.database ?? '').trim();
+        if (!database) {
+          throw { code: 'invalid', message: 'Selecciona una base de datos.', action: '', detail: '' };
+        }
+        if (args.id !== 'pg' && args.id !== 'mysql') {
+          throw {
+            code: 'invalid',
+            message: 'Este motor no permite cambiar la base de datos.',
+            action: '',
+            detail: ''
+          };
+        }
+        const calls = ((globalThis as any).__databaseSelectCalls ??= []) as {
+          id: string;
+          database: string;
+        }[];
+        if (args.id === 'pg') {
+          if (!(database in pgObjectsByDatabase)) {
+            throw {
+              code: 'invalid',
+              message: `La base de datos no existe: ${database}.`,
+              action: '',
+              detail: ''
+            };
+          }
+          activePgDatabase = database;
+          calls.push({ id: String(args.id), database });
+          return clone(pgObjectsByDatabase[database]);
+        }
+        if (!(database in mysqlObjectsByDatabase)) {
+          throw {
+            code: 'invalid',
+            message: `La base de datos no existe: ${database}.`,
+            action: '',
+            detail: ''
+          };
+        }
+        activeMysqlDatabase = database;
+        calls.push({ id: String(args.id), database });
+        return clone(mysqlObjectsByDatabase[database]);
+      }
       case 'default_query': {
         if (args.id === 'mongo') {
           return `{\n  "operation": "find",\n  "database": "shop",\n  "collection": "${args.name}",\n  "filter": {}\n}`;
@@ -971,8 +1063,19 @@ export function mockTauri(options: MockOptions = {}) {
           if (type === 'stream') return `XRANGE ${quoted} - + COUNT 100`;
           return `GET ${quoted}`;
         }
-        const prefix = ['public', 'main'].includes(args.schema) ? '' : `${args.schema}.`;
-        return `SELECT * FROM ${prefix}${args.name};`;
+        const profile = currentProfiles.find((item) => item.id === String(args.id));
+        const engine = String(profile?.engine ?? 'postgresql');
+        const schema = String(args.schema ?? '');
+        const name = String(args.name ?? '');
+        if (engine === 'mariadb') {
+          const quote = (value: string) => value.replace(/`/g, '``');
+          return `SELECT * FROM \`${quote(schema)}\`.\`${quote(name)}\`;`;
+        }
+        if (engine === 'sqlite') {
+          return `SELECT * FROM "${name.replace(/"/g, '""')}";`;
+        }
+        const quote = (value: string) => value.replace(/"/g, '""');
+        return `SELECT * FROM "${quote(schema)}"."${quote(name)}";`;
       }
       case 'redis_scan': {
         const db = currentRedis();
@@ -1445,6 +1548,106 @@ export function mockTauri(options: MockOptions = {}) {
         }
         if (/^\s*(insert|update|delete|drop|truncate)\b/i.test(query)) {
           return { type: 'table', columns: [], rows: [], affected: 3, hasMore: false };
+        }
+        if (activePgDatabase === 'warehouse' && /\bshipments\b/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'id', typeName: 'bigint', kind: 'number' },
+              { name: 'destino', typeName: 'text', kind: 'text' },
+              { name: 'estado', typeName: 'text', kind: 'text' }
+            ],
+            rows: [
+              [
+                { kind: 'number', value: '1' },
+                { kind: 'text', value: 'Lima' },
+                { kind: 'text', value: 'en ruta' }
+              ],
+              [
+                { kind: 'number', value: '2' },
+                { kind: 'text', value: 'Quito' },
+                { kind: 'null' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
+        }
+        if (activePgDatabase === 'warehouse' && /(monthly_sales|sales_summary)/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'mes', typeName: 'text', kind: 'text' },
+              { name: 'total', typeName: 'numeric', kind: 'number' }
+            ],
+            rows: [
+              [
+                { kind: 'text', value: '2026-11' },
+                { kind: 'number', value: '340.5' }
+              ],
+              [
+                { kind: 'text', value: '2026-12' },
+                { kind: 'number', value: '410' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
+        }
+        if (args.id === 'mysql' && /\bold_invoices\b/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'id', typeName: 'bigint', kind: 'number' },
+              { name: 'cliente', typeName: 'text', kind: 'text' },
+              { name: 'total', typeName: 'numeric', kind: 'number' }
+            ],
+            rows: [
+              [
+                { kind: 'number', value: '10' },
+                { kind: 'text', value: 'Marta' },
+                { kind: 'number', value: '95' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
+        }
+        if (args.id === 'mysql' && /pending_balance/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'cliente', typeName: 'text', kind: 'text' },
+              { name: 'saldo', typeName: 'numeric', kind: 'number' }
+            ],
+            rows: [[{ kind: 'text', value: 'Ana' }, { kind: 'number', value: '25' }]],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
+        }
+        if (args.id === 'mysql' && /\binvoices\b/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [
+              { name: 'id', typeName: 'bigint', kind: 'number' },
+              { name: 'cliente', typeName: 'text', kind: 'text' },
+              { name: 'total', typeName: 'numeric', kind: 'number' }
+            ],
+            rows: [
+              [
+                { kind: 'number', value: '1' },
+                { kind: 'text', value: 'Ana' },
+                { kind: 'number', value: '120' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
         }
         if (/\bcustomers\b/i.test(query)) {
           return {

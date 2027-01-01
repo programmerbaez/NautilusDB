@@ -31,6 +31,7 @@
   } from '$lib/sql/statements';
   import type { Tab } from '$lib/stores/session.svelte';
   import { schemaCatalog } from '$lib/stores/schema';
+  import { navigationState } from '$lib/stores/navigation.svelte';
   import { workbench } from '$lib/stores/workbench.svelte';
 
   type ProblemCode = SqlIssueCode | 'syntax';
@@ -55,6 +56,7 @@
   const wrap = new Compartment();
   const indent = new Compartment();
   const sqlMode = $derived(isSqlEngine(tab.profile.engine));
+  const context = $derived(navigationState.context(tab.profile));
   const label = () => t('workspace.editorAria', { title: tab.title });
   const indentExtensions = (size: number) => [
     indentUnit.of(' '.repeat(size)),
@@ -429,6 +431,9 @@
         </span>
       {:else}
         <span class="text-muted">{t('editor.noStatement')}</span>
+      {/if}
+      {#if context}
+        <span class="ml-auto shrink-0 text-muted">{t('editor.context', { database: context.database, schema: context.schema })}</span>
       {/if}
     </div>
   {/if}

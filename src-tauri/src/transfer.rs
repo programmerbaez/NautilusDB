@@ -93,7 +93,7 @@ pub fn quote_identifier(name: &str, dialect: Dialect) -> String {
 }
 
 pub fn sql_table_ref(schema: &str, table: &str, dialect: Dialect) -> String {
-    if matches!(dialect, Dialect::Postgres) && !schema.is_empty() {
+    if matches!(dialect, Dialect::Postgres | Dialect::Mysql) && !schema.is_empty() {
         return format!(
             "{}.{}",
             quote_identifier(schema, dialect),
@@ -678,7 +678,7 @@ mod tests {
         let mysql = format_sql_inserts(&columns, &rows, "shop", "orders", Dialect::Mysql);
         assert_eq!(
             mysql,
-            "INSERT INTO `orders` (`id`, `nombre`) VALUES (1, 'O''Brien');\n"
+            "INSERT INTO `shop`.`orders` (`id`, `nombre`) VALUES (1, 'O''Brien');\n"
         );
         let sqlite = format_sql_inserts(&columns, &rows, "main", "orders", Dialect::Sqlite);
         assert_eq!(

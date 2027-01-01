@@ -36,6 +36,9 @@ export const testConnection = (
 ) => invoke<void>('test_connection', { profile, password, sshSecret, tlsKeyPassphrase });
 export const connect = (id: string) => invoke<DbObject[]>('connect', { id });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
+export const listDatabases = (id: string) => invoke<string[]>('list_databases', { id });
+export const selectDatabase = (id: string, database: string) =>
+  invoke<DbObject[]>('select_database', { id, database });
 
 export const executeQuery = (
   id: string,

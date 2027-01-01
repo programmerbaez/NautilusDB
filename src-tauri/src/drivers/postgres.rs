@@ -206,6 +206,17 @@ impl DatabaseDriver for PostgresDriver {
             .collect()
     }
 
+    async fn list_databases(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT datname::text FROM pg_database \
+             WHERE datistemplate = false AND datallowconn \
+             AND has_database_privilege(datname, 'CONNECT') ORDER BY 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
     async fn execute_query(
         &self,
         query: &str,

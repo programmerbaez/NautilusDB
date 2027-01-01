@@ -5,6 +5,7 @@
   import { tick } from 'svelte';
   import { t } from '$lib/i18n';
   import { session, type Tab } from '$lib/stores/session.svelte';
+  import { navigationState } from '$lib/stores/navigation.svelte';
 
   let editingId = $state<string | null>(null);
   let draft = $state('');
@@ -52,6 +53,15 @@
       void cancelRename(tab);
     }
   }
+
+  const contextLabel = (tab: Tab) => {
+    const context = navigationState.context(tab.profile);
+    return context ? t('tabs.context', { database: context.database, schema: context.schema }) : '';
+  };
+  const contextTitle = (tab: Tab) => {
+    const context = navigationState.context(tab.profile);
+    return context ? t('tabs.contextTitle', { database: context.database, schema: context.schema }) : '';
+  };
 
   function onTabKeydown(event: KeyboardEvent, tab: Tab, index: number) {
     if (event.key === 'F2') {
@@ -109,6 +119,11 @@
             void startRename(tab);
           }}
           onkeydown={(event) => onTabKeydown(event, tab, index)}>{tab.title}</button>
+        {#if contextLabel(tab)}
+          <span data-tab-context={tab.id}
+            class="max-w-40 truncate rounded bg-panel px-1.5 py-0.5 text-[0.7rem] text-muted"
+            title={contextTitle(tab)}>{contextLabel(tab)}</span>
+        {/if}
       {/if}
       <button type="button" class="icon-btn" aria-label={t('tabs.rename', { title: tab.title })}
         title={t('tabs.rename', { title: tab.title })}

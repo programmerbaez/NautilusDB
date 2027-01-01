@@ -169,6 +169,65 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml --test tls_integration -- --nocapture
       - if: always()
         run: docker rm -f tls-postgres tls-mariadb tls-mongo tls-redis || true
+  multidb-integration:
+    runs-on: ubuntu-22.04
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      NAUTILUSDB_MULTIDB_TEST: 1
+      NAUTILUSDB_MULTIDB_HOST: 127.0.0.1
+      NAUTILUSDB_MULTIDB_POSTGRES_PORT: 55433
+      NAUTILUSDB_MULTIDB_POSTGRES_USER: nautilus
+      NAUTILUSDB_MULTIDB_POSTGRES_PASSWORD: nautiluspass
+      NAUTILUSDB_MULTIDB_MYSQL_PORT: 53307
+      NAUTILUSDB_MULTIDB_MYSQL_USER: nautilus
+      NAUTILUSDB_MULTIDB_MYSQL_PASSWORD: nautiluspass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb
+      - run: npm ci
+      - run: npm run build
+      - name: Levantar PostgreSQL y MariaDB con dos bases
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name multidb-postgres -p 55433:5432 \
+            -e POSTGRES_USER=nautilus \
+            -e POSTGRES_PASSWORD=nautiluspass \
+            -e POSTGRES_DB=shop \
+            -v "$PWD/scripts/ci/init-multidb-postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro" \
+            postgres:16
+
+          docker run -d --rm --name multidb-mariadb -p 53307:3306 \
+            -e MARIADB_ROOT_PASSWORD=rootpass \
+            -e MARIADB_DATABASE=billing \
+            -e MARIADB_USER=nautilus \
+            -e MARIADB_PASSWORD=nautiluspass \
+            -v "$PWD/scripts/ci/init-multidb-mysql.sql:/docker-entrypoint-initdb.d/init.sql:ro" \
+            mariadb:11
+
+          wait_cmd() {
+            local name="$1"
+            shift
+            for _ in $(seq 1 90); do
+              if "$@" >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "::error title=Contenedor multidatabase no listo::$name no respondió a tiempo."
+            docker logs "$name" || true
+            return 1
+          }
+
+          wait_cmd multidb-postgres docker exec multidb-postgres \
+            psql -U nautilus -d warehouse -c 'SELECT 1 FROM reporting.monthly_sales LIMIT 1'
+          wait_cmd multidb-mariadb docker exec multidb-mariadb \
+            mariadb -unautilus -pnautiluspass -e 'SELECT 1 FROM archive.old_invoices LIMIT 1'
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --test multi_database_integration -- --nocapture
+      - if: always()
+        run: docker rm -f multidb-postgres multidb-mariadb || true
   check:
     strategy:
       fail-fast: false

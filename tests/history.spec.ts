@@ -181,7 +181,7 @@ test('exportar historial a archivo y borrar todo el historial', async ({ page })
   expect(exported.version).toBe(1);
   expect(Number.isNaN(Date.parse(exported.exportedAt))).toBe(false);
   expect(exported.entries.map((entry: { query: string }) => entry.query).sort()).toEqual([
-    'SELECT * FROM orders;',
+    'SELECT * FROM "public"."orders";',
     'select 2'
   ]);
   for (const entry of exported.entries) {

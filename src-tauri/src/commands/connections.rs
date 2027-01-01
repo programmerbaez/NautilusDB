@@ -274,3 +274,101 @@ pub async fn disconnect(app: AppHandle, state: State<'_, AppState>, id: String) 
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn list_databases(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
+    let driver = state
+        .active
+        .lock()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| AppError::Invalid("La conexión está cerrada.".into()))?;
+    driver.list_databases().await
+}
+
+#[tauri::command]
+pub async fn select_database(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    database: String,
+) -> Result<Vec<DbObject>> {
+    let started = Instant::now();
+    let result: Result<Vec<DbObject>> = async {
+        if database.trim().is_empty() {
+            return Err(AppError::Invalid("Selecciona una base de datos.".into()));
+        }
+        let Some(mut profile) = profile_by_id(&app, &id) else {
+            return Err(AppError::Invalid("El perfil ya no existe.".into()));
+        };
+        if !matches!(profile.engine, Engine::Postgresql | Engine::Mariadb) {
+            return Err(AppError::Invalid(
+                "Este motor no permite cambiar la base de datos.".into(),
+            ));
+        }
+        if !state.active.lock().await.contains_key(&id) {
+            return Err(AppError::Invalid("La conexión está cerrada.".into()));
+        }
+        profile.database = database.clone();
+        let password = security::get(&id)?;
+        let ssh_secret = security::get(&ssh_key(&id))?;
+        let tls_passphrase = security::get(&tls_key(&id))?;
+        let driver = drivers::connect(
+            &profile,
+            password.as_deref(),
+            ssh_secret.as_deref(),
+            tls_passphrase.as_deref(),
+        )
+        .await?;
+        let objects = match driver.list_objects().await {
+            Ok(objects) => objects,
+            Err(error) => {
+                driver.disconnect().await;
+                return Err(error);
+            }
+        };
+        let previous = {
+            let mut active = state.active.lock().await;
+            let previous = active.get(&id).cloned();
+            if previous.is_some() {
+                active.insert(id.clone(), driver);
+            } else {
+                drop(active);
+                driver.disconnect().await;
+            }
+            previous
+        };
+        let Some(previous) = previous else {
+            return Err(AppError::Invalid("La conexión está cerrada.".into()));
+        };
+        previous.disconnect().await;
+        Ok(objects)
+    }
+    .await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(_) => {
+            if let Some(profile) = profile_by_id(&app, &id) {
+                diagnostics::connection_event("connection_opened", &profile, elapsed, true, None);
+            }
+            log_event!(
+                log::Level::Info,
+                "database_changed",
+                "profile_id" => id,
+                "database" => database,
+            );
+        }
+        Err(error) => {
+            diagnostics::record_error("select_database", error);
+            log_event!(
+                log::Level::Info,
+                "database_change_failed",
+                "profile_id" => id,
+                "database" => database,
+                "code" => error.code().as_str(),
+            );
+        }
+    }
+    result
+}

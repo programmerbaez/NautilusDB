@@ -123,7 +123,7 @@ export function quoteIdentifier(name: string, dialect: SqlDialect): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-/** Referencia de tabla citada: PostgreSQL cualifica con esquema; MySQL y SQLite usan la tabla. */
+/** Referencia de tabla citada: PostgreSQL y MySQL cualifican con esquema/base; SQLite usa la tabla. */
 export function quoteTableRef(
   table: string,
   dialect: SqlDialect,
@@ -132,7 +132,7 @@ export function quoteTableRef(
   const dot = table.indexOf('.');
   const rawSchema = schema || (dot > 0 && dot < table.length - 1 ? table.slice(0, dot) : '');
   const rawTable = dot > 0 && dot < table.length - 1 ? table.slice(dot + 1) : table;
-  if (dialect === 'postgresql' && rawSchema) {
+  if ((dialect === 'postgresql' || dialect === 'mariadb') && rawSchema) {
     return `${quoteIdentifier(rawSchema, dialect)}.${quoteIdentifier(rawTable, dialect)}`;
   }
   return quoteIdentifier(rawTable, dialect);

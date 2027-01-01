@@ -2,6 +2,7 @@
   import { open as pickFile } from '@tauri-apps/plugin-dialog';
   import Upload from '@lucide/svelte/icons/upload';
   import Database from '@lucide/svelte/icons/database';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -14,11 +15,16 @@
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
   import { redisState } from '$lib/stores/redis.svelte';
   import { schemaCatalog } from '$lib/stores/schema';
+  import {
+    isDatabaseSwitchable,
+    navigationState
+  } from '$lib/stores/navigation.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, DbObject } from '$lib/types/database';
 
@@ -44,6 +50,7 @@
   let filter = $state('');
   let pending = $state<{ path: string; id: string; name: string } | null>(null);
   let activeObject = $state<{ id: string; object: DbObject } | null>(null);
+  let collapsed = $state<Record<string, boolean>>({});
   let importData = $state<{
     profile: ConnectionProfile;
     path: string | null;
@@ -170,31 +177,72 @@
   });
 
   const reload = () => run('load', async () => { profiles = await bridge.listProfiles(); });
+
+  async function loadDatabases(p: ConnectionProfile, list: DbObject[]): Promise<string[]> {
+    try {
+      const databases = await bridge.listDatabases(p.id);
+      if (databases.length) return databases;
+    } catch {
+      /* si el servidor no permite enumerar bases, queda la del perfil */
+    }
+    return p.database.trim() ? [p.database] : [...new Set(list.map((o) => o.schema).filter(Boolean))];
+  }
+
   const open = (p: ConnectionProfile) => run(p.id, async () => {
     if (!objects[p.id]) {
       const list = await bridge.connect(p.id);
       objects[p.id] = list;
       if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
+      if (isDatabaseSwitchable(p.engine)) {
+        navigationState.setProfile(p, await loadDatabases(p, list), list);
+      } else {
+        navigationState.reset(p.id);
+      }
       if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
       else schemaCatalog.clear(p.id);
     }
     session.select(p);
   });
+
+  async function loadObjects(p: ConnectionProfile): Promise<DbObject[]> {
+    if (!isDatabaseSwitchable(p.engine)) return bridge.connect(p.id);
+    const database = navigationState.database(p.id) || p.database.trim();
+    return database ? bridge.selectDatabase(p.id, database) : bridge.connect(p.id);
+  }
+
+  async function applyObjects(p: ConnectionProfile, list: DbObject[]) {
+    objects[p.id] = list;
+    if (isDatabaseSwitchable(p.engine)) navigationState.setObjects(p, list);
+    if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
+    else schemaCatalog.clear(p.id);
+  }
+
+  async function changeDatabase(p: ConnectionProfile, database: string) {
+    if (!database || database === navigationState.database(p.id)) return;
+    await run(p.id, async () => {
+      const list = await bridge.selectDatabase(p.id, database);
+      objects[p.id] = list;
+      navigationState.setDatabase(p, database, list);
+      if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
+      else schemaCatalog.clear(p.id);
+      if (activeObject?.id === p.id) activeObject = null;
+      toasts.success('sidebar.databaseChanged', { database });
+    });
+  }
+
   const refresh = (id: string) => run(id, async () => {
     const p = profiles.find((item) => item.id === id);
     if (p?.engine === 'redis') {
       redisState.bump(id);
-    } else {
-      const list = await bridge.connect(id);
-      objects[id] = list;
-      if (p && sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
-      else schemaCatalog.clear(id);
+    } else if (p) {
+      await applyObjects(p, await loadObjects(p));
     }
   });
   const shut = (id: string) => run(id, async () => {
     await bridge.disconnect(id);
     delete objects[id];
     schemaCatalog.clear(id);
+    navigationState.reset(id);
     clearRedis(id);
     if (activeObject?.id === id) activeObject = null;
     session.forget(id);
@@ -216,6 +264,7 @@
     await bridge.deleteProfile(id);
     delete objects[id];
     schemaCatalog.clear(id);
+    navigationState.reset(id);
     clearRedis(id);
     session.forget(id);
     confirming = '';
@@ -288,12 +337,10 @@
         const affected = await bridge.importSql(id, path);
         toasts.success('sidebar.importDone', { count: affected });
       } finally {
-        const list = await bridge.connect(id);
-        objects[id] = list;
         const profile = profiles.find((item) => item.id === id);
-        if (profile && sqlEngine(profile.engine)) {
-          void schemaCatalog.prepare(profile, list);
-        } else {
+        if (profile) await applyObjects(profile, await loadObjects(profile));
+        else {
+          objects[id] = await bridge.connect(id);
           schemaCatalog.clear(id);
         }
         await tick();
@@ -307,9 +354,50 @@
       ? o.name
       : `${['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
 
+  const leafLabel = (o: DbObject) =>
+    `${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
+
   const visible = (list: DbObject[]) =>
     list.filter((o) => `${o.schema}.${o.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
   const visibleTree = (list: DbObject[]) => visible(list).filter((o) => o.kind !== 'notice');
+
+  const hierarchical = (engine: string) => engine === 'postgresql';
+
+  function schemaGroups(list: DbObject[]) {
+    const groups: { schema: string; objects: DbObject[] }[] = [];
+    for (const object of visibleTree(list)) {
+      let group = groups.find((item) => item.schema === object.schema);
+      if (!group) {
+        group = { schema: object.schema, objects: [] };
+        groups.push(group);
+      }
+      group.objects.push(object);
+    }
+    return groups;
+  }
+
+  const schemaKey = (id: string, schema: string) => `${id}\u0000${schema}`;
+  const isCollapsed = (id: string, schema: string) => !!collapsed[schemaKey(id, schema)];
+
+  function toggleSchema(p: ConnectionProfile, schema: string) {
+    navigationState.setSchema(p.id, schema);
+    const key = schemaKey(p.id, schema);
+    collapsed = { ...collapsed, [key]: !collapsed[key] };
+  }
+
+  function openObject(p: ConnectionProfile, object: DbObject) {
+    if (isDatabaseSwitchable(p.engine)) navigationState.setSchema(p.id, object.schema);
+    activeObject = { id: p.id, object };
+    void session.openObject(p, object);
+  }
+
+  function databaseOptions(p: ConnectionProfile) {
+    const names = [...navigationState.databases(p.id)];
+    const active = navigationState.database(p.id);
+    if (active && !names.includes(active)) names.push(active);
+    if (!names.length && p.database) names.push(p.database);
+    return names.map((name) => ({ value: name, label: name }));
+  }
 
   function openRedisKey(p: ConnectionProfile, key: string) {
     const object: DbObject = {
@@ -325,6 +413,26 @@
     const items = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
     if (index < 0) return;
+    const current = items[index];
+    const schema = current.dataset.schema;
+    const key = current.dataset.collapseKey;
+    if (event.key === 'ArrowRight' && schema && key) {
+      event.preventDefault();
+      if (collapsed[key]) collapsed = { ...collapsed, [key]: false };
+      else if (current.getAttribute('aria-level') === '1' && items[index + 1]?.getAttribute('aria-level') === '2') {
+        items[index + 1]?.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (schema && key) {
+        if (!collapsed[key]) collapsed = { ...collapsed, [key]: true };
+      } else if (current.dataset.parentSchema) {
+        items.find((item) => item.dataset.schema === current.dataset.parentSchema)?.focus();
+      }
+      return;
+    }
     let next = index;
     if (event.key === 'ArrowDown') next = Math.min(items.length - 1, index + 1);
     else if (event.key === 'ArrowUp') next = Math.max(0, index - 1);
@@ -402,7 +510,7 @@
           {/if}
           <button type="button" class="icon-btn" title={t('sidebar.edit')}
             aria-label={t('sidebar.editNamed', { name: p.name })} disabled={busy !== ''}
-            onclick={() => { clearRedis(p.id); delete objects[p.id]; schemaCatalog.clear(p.id); session.forget(p.id); editing = p; }}>
+            onclick={() => { clearRedis(p.id); delete objects[p.id]; schemaCatalog.clear(p.id); navigationState.reset(p.id); session.forget(p.id); editing = p; }}>
             <Pencil size={14} aria-hidden="true" />
           </button>
           {#if confirming === p.id}
@@ -420,6 +528,12 @@
           {/if}
         </div>
       </div>
+      {#if objects[p.id] && isDatabaseSwitchable(p.engine)}
+        <div class="mb-2 max-w-64">
+          <Select label={t('sidebar.database')} value={navigationState.database(p.id)}
+            options={databaseOptions(p)} onchange={(value) => void changeDatabase(p, String(value))} />
+        </div>
+      {/if}
       {#if objects[p.id]}
         {#if p.engine === 'redis'}
           {#if redisCatalogs[p.id]?.keys.length}
@@ -451,6 +565,37 @@
               <EmptyState text={filter.trim() ? t('sidebar.noMatch') : t('sidebar.noKeys')} class="px-1.5 py-1" />
             </div>
           {/if}
+        {:else if hierarchical(p.engine) && schemaGroups(objects[p.id]).length}
+          <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
+            onkeydown={onTreeKeydown}>
+            {#each schemaGroups(objects[p.id]) as group, index (`${group.schema}`)}
+              <li role="none">
+                <button type="button" role="treeitem" aria-level={1} aria-expanded={!isCollapsed(p.id, group.schema)}
+                  aria-selected={navigationState.schema(p.id) === group.schema ? 'true' : 'false'}
+                  aria-posinset={index + 1} aria-setsize={schemaGroups(objects[p.id]).length}
+                  data-schema={group.schema} data-collapse-key={schemaKey(p.id, group.schema)}
+                  class="flex min-h-8 w-full items-center gap-1 truncate rounded px-1.5 text-left font-medium text-fg hover:bg-bg"
+                  title={group.schema} onclick={() => toggleSchema(p, group.schema)}>
+                  <ChevronRight size={13} aria-hidden="true" class={isCollapsed(p.id, group.schema) ? '' : 'rotate-90'} />
+                  <span class="truncate">{group.schema}</span>
+                </button>
+                {#if !isCollapsed(p.id, group.schema)}
+                  <ul role="group" class="border-l border-line pl-1">
+                    {#each group.objects as o, objectIndex (`${o.schema}.${o.name}`)}
+                      <li role="none">
+                        <button type="button" role="treeitem" aria-level={2}
+                          aria-selected={activeObject?.id === p.id && activeObject.object.schema === o.schema && activeObject.object.name === o.name ? 'true' : 'false'}
+                          aria-posinset={objectIndex + 1} aria-setsize={group.objects.length}
+                          data-parent-schema={group.schema}
+                          class="flex min-h-8 w-full items-center truncate rounded px-1.5 pl-4 text-left text-muted hover:bg-bg hover:text-fg"
+                          title={leafLabel(o)} onclick={() => openObject(p, o)}>{leafLabel(o)}</button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </li>
+            {/each}
+          </ul>
         {:else if visibleTree(objects[p.id]).length}
           <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
             onkeydown={onTreeKeydown}>
@@ -459,10 +604,7 @@
                 <button type="button" role="treeitem" aria-level={1} aria-selected="false"
                   aria-posinset={index + 1} aria-setsize={visibleTree(objects[p.id]).length}
                   class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
-                  title={objectLabel(o)} onclick={() => {
-                    activeObject = { id: p.id, object: o };
-                    session.openObject(p, o);
-                  }}>{objectLabel(o)}</button>
+                  title={objectLabel(o)} onclick={() => openObject(p, o)}>{objectLabel(o)}</button>
               </li>
             {/each}
           </ul>
