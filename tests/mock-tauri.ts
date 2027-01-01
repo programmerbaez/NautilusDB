@@ -103,7 +103,10 @@ export function mockTauri(options: MockOptions = {}) {
       tlsClientKeyPath: '',
       tlsVerifyHostname: true,
       ssh: null,
-      readOnly: !!options.readOnly
+      readOnly: !!options.readOnly,
+      group: '',
+      color: '',
+      order: 0
     },
     {
       id: 'redis',
@@ -119,7 +122,10 @@ export function mockTauri(options: MockOptions = {}) {
       tlsClientKeyPath: '',
       tlsVerifyHostname: true,
       ssh: null,
-      readOnly: false
+      readOnly: false,
+      group: '',
+      color: '',
+      order: 1
     }
   ];
   if (options.mongo) {
@@ -137,7 +143,10 @@ export function mockTauri(options: MockOptions = {}) {
       tlsClientKeyPath: '',
       tlsVerifyHostname: true,
       ssh: null,
-      readOnly: false
+      readOnly: false,
+      group: '',
+      color: '',
+      order: profiles.length
     });
   }
   if (options.mysql) {
@@ -155,7 +164,10 @@ export function mockTauri(options: MockOptions = {}) {
       tlsClientKeyPath: '',
       tlsVerifyHostname: true,
       ssh: null,
-      readOnly: false
+      readOnly: false,
+      group: '',
+      color: '',
+      order: profiles.length
     });
   }
 
@@ -831,15 +843,393 @@ export function mockTauri(options: MockOptions = {}) {
     };
   }
 
+  const PROFILE_COLORS = ['red', 'amber', 'green', 'blue', 'purple', 'slate'];
+  const READONLY_QUERY_ERROR =
+    'El perfil está en modo solo lectura; solo se permiten consultas de lectura.';
+  const READONLY_SCRIPT_ERROR =
+    'El perfil está en modo solo lectura; el script contiene sentencias de escritura.';
+  const READONLY_ACTION =
+    'Desactiva el modo solo lectura en los datos de la conexión para ejecutar escrituras.';
+  let duplicateSeq = 0;
+  let importSeq = 0;
+
+  function invalidError(message: string) {
+    return { code: 'invalid', message, action: '', detail: '' };
+  }
+
+  function readonlyError(detail: string) {
+    return {
+      code: 'readonly',
+      message: `Solo lectura: ${detail}`,
+      action: READONLY_ACTION,
+      detail
+    };
+  }
+
+  function networkError(detail = 'connection reset by peer') {
+    return {
+      code: 'network',
+      message: 'Error de red: conexión interrumpida.',
+      action:
+        'Comprueba que el servidor esté encendido y accesible, y revisa el host, el puerto, la red y el firewall.',
+      detail
+    };
+  }
+
+  function normalizeProfile(input: Record<string, any>) {
+    const profile = clone(input ?? {});
+    profile.id = String(profile.id ?? '');
+    profile.group = String(profile.group ?? '').trim();
+    profile.color = String(profile.color ?? '').trim().toLowerCase();
+    profile.order = Number(profile.order ?? 0);
+    profile.readOnly = !!profile.readOnly;
+    profile.tlsCaPath = String(profile.tlsCaPath ?? '');
+    profile.tlsClientCertPath = String(profile.tlsClientCertPath ?? '');
+    profile.tlsClientKeyPath = String(profile.tlsClientKeyPath ?? '');
+    profile.tlsVerifyHostname = profile.tlsVerifyHostname !== false;
+    profile.ssh = profile.ssh ?? null;
+    return profile;
+  }
+
+  function validateProfileMeta(profile: Record<string, any>) {
+    const blank = (value: unknown) => !String(value ?? '').trim();
+    const sql = profile.engine === 'postgresql' || profile.engine === 'mariadb';
+    const invalid =
+      profile.engine === 'sqlite'
+        ? blank(profile.name) || blank(profile.database) || profile.ssh !== null
+        : blank(profile.name) ||
+          blank(profile.host) ||
+          !Number(profile.port) ||
+          (sql && blank(profile.user));
+    if (invalid) throw invalidError('Completa los campos obligatorios.');
+    if (!sql && profile.sslMode === 'prefer') {
+      throw invalidError('Este motor no admite "Preferir SSL".');
+    }
+    if ([...String(profile.group ?? '').trim()].length > 80) {
+      throw invalidError('El grupo no puede superar los 80 caracteres.');
+    }
+    const color = String(profile.color ?? '').trim();
+    if (color && !PROFILE_COLORS.includes(color)) {
+      throw invalidError(`Color de perfil no admitido: "${color}".`);
+    }
+    if (Number(profile.order ?? 0) < 0) {
+      throw invalidError('El orden del perfil no puede ser negativo.');
+    }
+  }
+
+  function uniqueProfileName(base: string, existing: Record<string, any>[], suffix: string) {
+    const taken = (candidate: string) =>
+      existing.some(
+        (profile) => String(profile.name ?? '').trim().toLowerCase() === candidate.toLowerCase()
+      );
+    const first = `${base.trim()} (${suffix})`;
+    if (!taken(first)) return first;
+    let counter = 2;
+    for (;;) {
+      const candidate = `${base.trim()} (${suffix} ${counter})`;
+      if (!taken(candidate)) return candidate;
+      counter += 1;
+    }
+  }
+
+  function nextProfileOrder(profiles: Record<string, any>[]) {
+    return Math.max(-1, ...profiles.map((profile) => Number(profile.order ?? 0))) + 1;
+  }
+
+  function profileConflict(existing: Record<string, any>[], incoming: Record<string, any>) {
+    if (incoming.id) {
+      const found = existing.find((profile) => profile.id === incoming.id);
+      if (found) {
+        return { kind: 'id', existingId: found.id, existingName: found.name };
+      }
+    }
+    const name = String(incoming.name ?? '').trim().toLowerCase();
+    const found = existing.find(
+      (profile) => String(profile.name ?? '').trim().toLowerCase() === name
+    );
+    return found ? { kind: 'name', existingId: found.id, existingName: found.name } : null;
+  }
+
+  function parseProfileExport(contents: string) {
+    let document: any;
+    try {
+      document = JSON.parse(contents);
+    } catch (e) {
+      throw invalidError(
+        `No se pudo leer la exportación de perfiles: ${e instanceof Error ? e.message : String(e)}`
+      );
+    }
+    if (!document || typeof document !== 'object' || Array.isArray(document)) {
+      throw invalidError('El archivo no es una exportación de perfiles de NautilusDB.');
+    }
+    if (document.format !== 'nautilusdb-profiles') {
+      throw invalidError('El archivo no es una exportación de perfiles de NautilusDB.');
+    }
+    if (Number(document.version) !== 1) {
+      throw invalidError(`Versión de exportación no admitida: ${document.version}.`);
+    }
+    if (!Array.isArray(document.profiles)) {
+      throw invalidError('No se pudo leer la exportación de perfiles: falta "profiles".');
+    }
+    if (document.profiles.length > 500) {
+      throw invalidError('La exportación supera el máximo de 500 perfiles.');
+    }
+    const ids = new Set<string>();
+    const parsedProfiles = document.profiles.map((entry: any) => {
+      const profile = normalizeProfile(entry);
+      validateProfileMeta(profile);
+      if (profile.id) {
+        if (ids.has(profile.id)) {
+          throw invalidError(`La exportación repite el identificador "${profile.id}".`);
+        }
+        ids.add(profile.id);
+      }
+      return profile;
+    });
+    return {
+      format: String(document.format),
+      version: Number(document.version),
+      exportedAt: String(document.exportedAt ?? ''),
+      profiles: parsedProfiles
+    };
+  }
+
+  function freshImportId(working: Record<string, any>[]) {
+    for (;;) {
+      importSeq += 1;
+      const id = `import-${importSeq}`;
+      if (working.every((profile) => profile.id !== id)) return id;
+    }
+  }
+
+  function connectionMatches(a: Record<string, any>, b: Record<string, any>) {
+    const fields = [
+      'engine', 'host', 'port', 'database', 'user', 'sslMode', 'tlsCaPath',
+      'tlsClientCertPath', 'tlsClientKeyPath', 'tlsVerifyHostname', 'ssh'
+    ];
+    for (const field of fields) {
+      const left = field === 'ssh' ? JSON.stringify(a.ssh ?? null) : a[field];
+      const right = field === 'ssh' ? JSON.stringify(b.ssh ?? null) : b[field];
+      if (left !== right) return false;
+    }
+    return true;
+  }
+
   function ensureWritable(id: unknown) {
     const profile = currentProfiles.find((item) => item.id === String(id));
     if (profile?.readOnly) {
-      throw {
-        code: 'readonly',
-        message: 'El perfil está configurado como solo lectura.',
-        action: 'Desactiva el modo solo lectura en la conexión para editar datos.',
-        detail: ''
-      };
+      throw readonlyError('El perfil está en modo solo lectura; la edición está deshabilitada.');
+    }
+  }
+
+  function sqlTokens(sql: string, engine: string) {
+    const tokens: { text: string; depth: number; fn: boolean }[] = [];
+    let i = 0;
+    let depth = 0;
+    while (i < sql.length) {
+      const ch = sql[i];
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === '-' && sql[i + 1] === '-') {
+        i += 2;
+        while (i < sql.length && sql[i] !== '\n') i += 1;
+        continue;
+      }
+      if (engine === 'mariadb' && ch === '#') {
+        while (i < sql.length && sql[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === '/' && sql[i + 1] === '*') {
+        if (sql[i + 2] === '!') {
+          i += 3;
+          continue;
+        }
+        i += 2;
+        while (i + 1 < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
+        i = Math.min(i + 2, sql.length);
+        continue;
+      }
+      if (ch === '$') {
+        let end = i + 1;
+        while (end < sql.length && /[A-Za-z0-9_]/.test(sql[end])) end += 1;
+        if (sql[end] === '$') {
+          const delimiter = sql.slice(i, end + 1);
+          const found = sql.indexOf(delimiter, end + 1);
+          i = found < 0 ? sql.length : found + delimiter.length;
+          continue;
+        }
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const quote = ch;
+        i += 1;
+        while (i < sql.length) {
+          if (sql[i] === quote) {
+            if (sql[i + 1] === quote) {
+              i += 2;
+              continue;
+            }
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        const start = i;
+        i += 1;
+        while (i < sql.length && /[A-Za-z0-9_$]/.test(sql[i])) i += 1;
+        tokens.push({ text: sql.slice(start, i).toUpperCase(), depth, fn: sql[i] === '(' });
+        continue;
+      }
+      if (ch === '(') {
+        depth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ')') {
+        depth = Math.max(0, depth - 1);
+        i += 1;
+        continue;
+      }
+      if (ch === ';' && depth === 0) {
+        tokens.push({ text: ';', depth: 0, fn: false });
+        i += 1;
+        continue;
+      }
+      i += 1;
+    }
+    return tokens;
+  }
+
+  const SQL_FORBIDDEN = new Set([
+    'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'UPSERT', 'REPLACE', 'CREATE', 'ALTER',
+    'DROP', 'TRUNCATE', 'RENAME', 'GRANT', 'REVOKE', 'COMMENT', 'CALL', 'DO', 'COPY',
+    'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'ANALYZE', 'LOCK', 'UNLOCK', 'SET',
+    'RESET', 'ATTACH', 'DETACH', 'INTO', 'LOAD', 'IMPORT', 'EXPORT', 'HANDLER',
+    'OPTIMIZE', 'REPAIR', 'INSTALL', 'UNINSTALL', 'SHUTDOWN', 'KILL', 'NEXTVAL',
+    'SETVAL', 'SET_CONFIG', 'GET_LOCK', 'RELEASE_LOCK', 'RELEASE_ALL_LOCKS',
+    'PG_ADVISORY_LOCK', 'PG_ADVISORY_LOCK_SHARED', 'PG_ADVISORY_XACT_LOCK',
+    'PG_ADVISORY_XACT_LOCK_SHARED', 'PG_TRY_ADVISORY_LOCK',
+    'PG_TRY_ADVISORY_XACT_LOCK', 'LO_IMPORT', 'LO_EXPORT', 'LO_CREAT', 'LO_UNLINK'
+  ]);
+  const SQL_READ_STARTS = new Set([
+    'SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN'
+  ]);
+  const SQLITE_READ_PRAGMAS = new Set([
+    'TABLE_INFO', 'TABLE_XINFO', 'TABLE_LIST', 'INDEX_LIST', 'INDEX_INFO',
+    'INDEX_XINFO', 'FOREIGN_KEY_LIST', 'DATABASE_LIST', 'COLLATION_LIST',
+    'FUNCTION_LIST', 'PRAGMA_LIST', 'COMPILE_OPTIONS', 'INTEGRITY_CHECK',
+    'QUICK_CHECK', 'FREELIST_COUNT', 'PAGE_COUNT', 'PAGE_SIZE', 'ENCODING'
+  ]);
+
+  function sqlReadOnly(query: string, engine: string) {
+    const tokens = sqlTokens(query, engine);
+    const statements: { text: string; depth: number; fn: boolean }[][] = [];
+    let current: { text: string; depth: number; fn: boolean }[] = [];
+    for (const token of tokens) {
+      if (token.text === ';') {
+        statements.push(current);
+        current = [];
+      } else {
+        current.push(token);
+      }
+    }
+    statements.push(current);
+    for (const words of statements) {
+      if (!words.length) continue;
+      for (const token of words) {
+        if (['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE'].includes(token.text) && token.fn) {
+          continue;
+        }
+        if (SQL_FORBIDDEN.has(token.text)) return false;
+      }
+      const top = words.filter((token) => token.depth === 0).map((token) => token.text);
+      if (!top.length) continue;
+      for (let index = 0; index + 1 < top.length; index += 1) {
+        if (top[index] === 'FOR' && ['SHARE', 'UPDATE', 'KEY', 'NO'].includes(top[index + 1])) {
+          return false;
+        }
+      }
+      if (top[0] === 'PRAGMA') {
+        if (engine !== 'sqlite' || top.length < 2) return false;
+        if (!SQLITE_READ_PRAGMAS.has(top[1])) return false;
+        continue;
+      }
+      if (!SQL_READ_STARTS.has(top[0])) return false;
+      if (top[0] === 'WITH' && !top.some((word) => ['SELECT', 'VALUES', 'TABLE'].includes(word))) {
+        return false;
+      }
+      if (
+        top[0] === 'EXPLAIN' &&
+        !top.slice(1).some((word) => ['SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW'].includes(word))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const REDIS_READ_COMMANDS = new Set([
+    'GET', 'MGET', 'GETRANGE', 'STRLEN', 'EXISTS', 'TYPE', 'TTL', 'PTTL', 'EXPIRETIME',
+    'PEXPIRETIME', 'KEYS', 'SCAN', 'HSCAN', 'SSCAN', 'ZSCAN', 'HGET', 'HMGET', 'HGETALL',
+    'HKEYS', 'HVALS', 'HLEN', 'HEXISTS', 'HSTRLEN', 'HRANDFIELD', 'LRANGE', 'LLEN',
+    'LINDEX', 'LPOS', 'SMEMBERS', 'SISMEMBER', 'SMISMEMBER', 'SCARD', 'SRANDMEMBER',
+    'SDIFF', 'SINTER', 'SUNION', 'ZRANGE', 'ZREVRANGE', 'ZRANGEBYSCORE',
+    'ZREVRANGEBYSCORE', 'ZRANGEBYLEX', 'ZREVRANGEBYLEX', 'ZRANK', 'ZREVRANK', 'ZSCORE',
+    'ZMSCORE', 'ZCARD', 'ZCOUNT', 'ZLEXCOUNT', 'ZRANDMEMBER', 'ZDIFF', 'ZINTER', 'ZUNION',
+    'XRANGE', 'XREVRANGE', 'XLEN', 'XINFO', 'XPENDING', 'XREAD', 'PFCOUNT', 'BITCOUNT',
+    'BITPOS', 'BITFIELD_RO', 'GETBIT', 'DUMP', 'OBJECT', 'RANDOMKEY', 'DBSIZE', 'INFO',
+    'TIME', 'ECHO', 'PING', 'LASTSAVE', 'ROLE', 'COMMAND', 'MEMORY'
+  ]);
+
+  function redisReadOnly(query: string) {
+    const name = (splitRedisCommand(query)[0] ?? '').toUpperCase();
+    return !name || REDIS_READ_COMMANDS.has(name);
+  }
+
+  function mongoHasWriteStage(value: unknown): boolean {
+    if (Array.isArray(value)) return value.some(mongoHasWriteStage);
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      if ('$out' in record || '$merge' in record) return true;
+      return Object.values(record).some(mongoHasWriteStage);
+    }
+    return false;
+  }
+
+  function mongoReadOnly(query: string) {
+    let value: unknown;
+    try {
+      value = JSON.parse(query);
+    } catch {
+      return true;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+    const record = value as Record<string, unknown>;
+    const operation = typeof record.operation === 'string' ? record.operation.toLowerCase() : '';
+    if (['insertone', 'updatemany', 'deletemany'].includes(operation)) return false;
+    if (operation === 'aggregate' && mongoHasWriteStage(record.pipeline)) return false;
+    return true;
+  }
+
+  function ensureQueryReadOnly(profileId: unknown, query: string) {
+    const profile = currentProfiles.find((item) => item.id === String(profileId));
+    if (!profile?.readOnly) return;
+    let allowed = true;
+    if (profile.engine === 'redis') allowed = redisReadOnly(query);
+    else if (profile.engine === 'mongodb') allowed = mongoReadOnly(query);
+    else allowed = sqlReadOnly(query, String(profile.engine ?? ''));
+    if (!allowed) throw readonlyError(READONLY_QUERY_ERROR);
+  }
+
+  function ensureScriptReadOnly(profileId: unknown, script: string) {
+    const profile = currentProfiles.find((item) => item.id === String(profileId));
+    if (!profile?.readOnly) return;
+    if (!sqlReadOnly(script, String(profile.engine ?? ''))) {
+      throw readonlyError(READONLY_SCRIPT_ERROR);
     }
   }
 
@@ -1038,6 +1428,11 @@ export function mockTauri(options: MockOptions = {}) {
           currentProfiles.find((p) => p.id === String(args.id)),
           args.trustedFingerprint
         );
+        const connectFailures = Number((globalThis as any).__mockConnectFailures ?? 0);
+        if (connectFailures > 0) {
+          (globalThis as any).__mockConnectFailures = connectFailures - 1;
+          throw networkError('connect: connection refused');
+        }
         if (args.id === 'ios' || args.id === 'redis') return [];
         if (args.id === 'mongo') return mongoObjects;
         if (args.id === 'mysql') {
@@ -1205,6 +1600,16 @@ export function mockTauri(options: MockOptions = {}) {
             timeoutSecs
           });
         }
+        const networkDrop = (globalThis as any).__mockQueryNetworkFailure;
+        if (networkDrop) {
+          if (typeof networkDrop === 'number' && networkDrop > 1) {
+            (globalThis as any).__mockQueryNetworkFailure = networkDrop - 1;
+          } else {
+            (globalThis as any).__mockQueryNetworkFailure = 0;
+          }
+          throw networkError();
+        }
+        ensureQueryReadOnly(args.id, query);
         if (/timeout/i.test(query)) {
           throw {
             code: 'timeout',
@@ -1897,8 +2302,115 @@ export function mockTauri(options: MockOptions = {}) {
         }
         throw new Error(`Acción Redis no simulada: ${action}`);
       }
+      case 'duplicate_profile': {
+        const source = currentProfiles.find((profile) => profile.id === String(args.id));
+        if (!source) throw invalidError('El perfil ya no existe.');
+        duplicateSeq += 1;
+        const copy = normalizeProfile({
+          ...source,
+          id: `copy-${duplicateSeq}`,
+          name: uniqueProfileName(String(source.name), currentProfiles, 'copia'),
+          order: nextProfileOrder(currentProfiles)
+        });
+        const duplicateCalls = ((globalThis as any).__duplicateCalls ??= []) as Record<string, any>[];
+        duplicateCalls.push({ sourceId: source.id, copyId: copy.id });
+        currentProfiles = [...currentProfiles, copy];
+        return clone(copy);
+      }
+      case 'export_profiles': {
+        const document = {
+          format: 'nautilusdb-profiles',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          profiles: clone(currentProfiles)
+        };
+        return JSON.stringify(document, null, 2);
+      }
+      case 'preview_profile_import': {
+        const document = parseProfileExport(String(args.contents ?? ''));
+        const entries = document.profiles.map((profile: Record<string, any>) => ({
+          profile: clone(profile),
+          conflict: profileConflict(currentProfiles, profile)
+        }));
+        return {
+          format: document.format,
+          version: document.version,
+          exportedAt: document.exportedAt,
+          profiles: entries,
+          conflicts: entries.filter((entry) => entry.conflict).length
+        };
+      }
+      case 'import_profiles': {
+        const document = parseProfileExport(String(args.contents ?? ''));
+        const strategy = String(args.strategy ?? '').trim().toLowerCase();
+        if (!['skip', 'replace', 'rename'].includes(strategy)) {
+          throw invalidError(`Estrategia de importación no admitida: "${strategy}".`);
+        }
+        let working = clone(currentProfiles);
+        let added = 0;
+        let replaced = 0;
+        let renamed = 0;
+        let skipped = 0;
+        for (const incoming of document.profiles as Record<string, any>[]) {
+          const conflict = profileConflict(working, incoming);
+          if (strategy === 'skip' && conflict) {
+            skipped += 1;
+            continue;
+          }
+          if (strategy === 'replace') {
+            if (conflict) {
+              const index = working.findIndex((profile) => profile.id === conflict.existingId);
+              const replacement = clone(incoming);
+              if (conflict.kind === 'name') replacement.id = working[index].id;
+              working[index] = replacement;
+              replaced += 1;
+            } else {
+              const copy = clone(incoming);
+              if (!copy.id) copy.id = freshImportId(working);
+              working.push(copy);
+              added += 1;
+            }
+            continue;
+          }
+          if (strategy === 'rename' && conflict) {
+            const copy = clone(incoming);
+            copy.id = freshImportId(working);
+            copy.name = uniqueProfileName(String(incoming.name), working, 'importada');
+            working.push(copy);
+            renamed += 1;
+            continue;
+          }
+          const copy = clone(incoming);
+          if (!copy.id) copy.id = freshImportId(working);
+          working.push(copy);
+          added += 1;
+        }
+        const closed: string[] = [];
+        for (const old of currentProfiles) {
+          const updated = working.find((profile) => profile.id === old.id);
+          if (!updated || !connectionMatches(old, updated)) closed.push(old.id);
+        }
+        const storedPass = ((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>;
+        for (const id of closed) delete storedPass[id];
+        if (closed.length) {
+          const closedCalls = ((globalThis as any).__closedConnections ??= []) as string[];
+          closedCalls.push(...closed);
+        }
+        currentProfiles = working;
+        return {
+          added,
+          replaced,
+          renamed,
+          skipped,
+          profiles: clone(working)
+        };
+      }
       case 'save_profile': {
-        const profile = { ...args.profile, id: args.profile.id || `new-${currentProfiles.length + 1}` };
+        const profile = normalizeProfile({
+          ...args.profile,
+          id: args.profile.id || `new-${currentProfiles.length + 1}`
+        });
+        validateProfileMeta(profile);
         const storedPass = ((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>;
         const passphrase = args.tlsKeyPassphrase ?? storedPass[profile.id] ?? null;
         validateTls(profile, passphrase);
@@ -1953,11 +2465,22 @@ export function mockTauri(options: MockOptions = {}) {
         validateTls(args.profile ?? {}, passphrase);
         return null;
       }
-      case 'import_sql':
+      case 'import_sql': {
+        const path = String(args.path ?? '');
+        const files = {
+          ...(options.importFiles ?? {}),
+          ...((globalThis as any).__importFiles as Record<string, string> | undefined)
+        };
+        ensureScriptReadOnly(args.id, files[path] ?? '');
         return 7;
+      }
       case 'read_import_file': {
         const path = String(args.path);
-        if (options.importFiles && path in options.importFiles) return options.importFiles[path];
+        const files = {
+          ...(options.importFiles ?? {}),
+          ...((globalThis as any).__importFiles as Record<string, string> | undefined)
+        };
+        if (path in files) return files[path];
         throw {
           code: 'storage',
           message: 'No se pudo leer el archivo de importación',
@@ -2015,6 +2538,10 @@ export function mockTauri(options: MockOptions = {}) {
         return { format: String(args.format), contents, rowCount };
       }
       case 'import_rows': {
+        const importingProfile = currentProfiles.find((item) => item.id === String(args.id));
+        if (importingProfile?.readOnly) {
+          throw readonlyError('El perfil está en modo solo lectura; no se pueden importar filas.');
+        }
         const calls = ((globalThis as any).__importCalls ??= []) as {
           id: string;
           schema: string;

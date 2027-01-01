@@ -18,6 +18,8 @@ export interface UpdateInfo {
 
 export type SslMode = 'disable' | 'prefer' | 'require' | 'verify-full';
 
+export type ProfileColor = 'red' | 'amber' | 'green' | 'blue' | 'purple' | 'slate';
+
 export interface ConnectionProfile {
   id: string;
   name: string;
@@ -33,6 +35,38 @@ export interface ConnectionProfile {
   tlsVerifyHostname: boolean;
   ssh: SshConfig | null;
   readOnly?: boolean;
+  group?: string;
+  color?: ProfileColor | '';
+  order?: number;
+}
+
+export type ImportStrategy = 'skip' | 'replace' | 'rename';
+
+export interface ProfileImportConflict {
+  kind: 'id' | 'name' | string;
+  existingId: string;
+  existingName: string;
+}
+
+export interface ProfileImportEntry {
+  profile: ConnectionProfile;
+  conflict: ProfileImportConflict | null;
+}
+
+export interface ProfileImportPreview {
+  format: string;
+  version: number;
+  exportedAt: string;
+  profiles: ProfileImportEntry[];
+  conflicts: number;
+}
+
+export interface ProfileImportResult {
+  added: number;
+  replaced: number;
+  renamed: number;
+  skipped: number;
+  profiles: ConnectionProfile[];
 }
 
 export interface DbObject {

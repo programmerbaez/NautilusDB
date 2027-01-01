@@ -15,7 +15,7 @@ fn ensure_writable(app: &AppHandle, id: &str) -> Result<()> {
         .into_iter()
         .find(|profile| profile.id == id);
     match found {
-        Some(profile) if profile.read_only => Err(AppError::Invalid(
+        Some(profile) if profile.read_only => Err(AppError::ReadOnly(
             "El perfil está en modo solo lectura; la edición está deshabilitada.".into(),
         )),
         _ => Ok(()),

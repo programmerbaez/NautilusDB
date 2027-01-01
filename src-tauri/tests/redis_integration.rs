@@ -49,6 +49,9 @@ async fn redis_driver() -> Arc<dyn DatabaseDriver> {
         tls_verify_hostname: true,
         ssh: None,
         read_only: false,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     };
     connect(&profile, None, None, None).await.unwrap()
 }

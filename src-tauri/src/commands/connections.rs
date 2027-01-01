@@ -7,44 +7,11 @@ use crate::{
     drivers::{self, DbObject},
     error::{AppError, Result},
     log_event,
-    profiles::{self, ConnectionProfile, Engine, SshAuth, SslMode},
+    profiles::{self, ConnectionProfile, Engine, SslMode},
     security,
     state::AppState,
     tls,
 };
-
-fn validate(p: &ConnectionProfile) -> Result<()> {
-    let sql = matches!(p.engine, Engine::Postgresql | Engine::Mariadb);
-    let blank = |v: &str| v.trim().is_empty();
-    let invalid = if p.engine == Engine::Sqlite {
-        blank(&p.name) || blank(&p.database) || p.ssh.is_some()
-    } else {
-        blank(&p.name) || blank(&p.host) || p.port == 0 || (sql && blank(&p.user))
-    };
-    if invalid {
-        return Err(AppError::Invalid("Completa los campos obligatorios.".into()));
-    }
-    if !sql && p.ssl_mode == SslMode::Prefer {
-        return Err(AppError::Invalid("Este motor no admite \"Preferir SSL\".".into()));
-    }
-    if let Some(ssh) = &p.ssh {
-        if blank(&ssh.host) || blank(&ssh.user) || ssh.port == 0 {
-            return Err(AppError::Invalid("Completa los datos del servidor SSH.".into()));
-        }
-        if ssh.auth_mode() == SshAuth::Key && blank(&ssh.key_path) {
-            return Err(AppError::Invalid(
-                "Indica la ruta de la clave privada SSH.".into(),
-            ));
-        }
-        if p.ssl_mode == SslMode::VerifyFull && p.tls_verify_hostname {
-            return Err(AppError::Invalid(
-                "Con túnel SSH no se puede verificar el nombre del certificado.".into(),
-            ));
-        }
-    }
-    tls::validate_profile(p)?;
-    Ok(())
-}
 
 fn ssh_key(id: &str) -> String {
     format!("{id}:ssh")
@@ -100,7 +67,8 @@ pub async fn save_profile(
     tls_key_passphrase: Option<String>,
 ) -> Result<ConnectionProfile> {
     let result: Result<ConnectionProfile> = async {
-        validate(&profile)?;
+        profiles::normalize(&mut profile);
+        profiles::validate(&profile)?;
         let _guard = state.profiles.lock().await;
         let mut all = profiles::load(&app)?;
         if profile.id.is_empty() {
@@ -183,6 +151,118 @@ pub async fn delete_profile(app: AppHandle, state: State<'_, AppState>, id: Stri
 }
 
 #[tauri::command]
+pub async fn duplicate_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ConnectionProfile> {
+    let result: Result<ConnectionProfile> = async {
+        let _guard = state.profiles.lock().await;
+        let mut all = profiles::load(&app)?;
+        let copy = profiles::duplicate(&all, &id)?;
+        all.push(copy.clone());
+        profiles::store(&app, &all)?;
+        Ok(copy)
+    }
+    .await;
+    match &result {
+        Ok(copy) => log_event!(
+            log::Level::Info,
+            "profile_duplicated",
+            "profile_id" => copy.id,
+            "source_id" => id,
+        ),
+        Err(error) => diagnostics::record_error("duplicate_profile", error),
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn export_profiles(app: AppHandle) -> Result<String> {
+    let result = profiles::load(&app)
+        .and_then(|all| profiles::export_json(&all, crate::logging::now_utc()));
+    match &result {
+        Ok(_) => log_event!(
+            log::Level::Info,
+            "profiles_exported",
+            "format" => profiles::EXPORT_FORMAT,
+        ),
+        Err(error) => diagnostics::record_error("export_profiles", error),
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn preview_profile_import(
+    app: AppHandle,
+    contents: String,
+) -> Result<profiles::ImportPreview> {
+    let result = profiles::load(&app).and_then(|all| {
+        let export = profiles::parse_export(&contents)?;
+        Ok(profiles::preview_import(&all, &export))
+    });
+    if let Err(error) = &result {
+        diagnostics::record_error("preview_profile_import", error);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn import_profiles(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    contents: String,
+    strategy: String,
+) -> Result<profiles::ImportResult> {
+    let result: Result<profiles::ImportResult> = async {
+        let _guard = state.profiles.lock().await;
+        let existing = profiles::load(&app)?;
+        let export = profiles::parse_export(&contents)?;
+        let strategy = profiles::ImportStrategy::parse(&strategy)?;
+        let imported = profiles::apply_import(&existing, &export, strategy, || {
+            uuid::Uuid::new_v4().to_string()
+        })?;
+        let changed: Vec<String> = existing
+            .iter()
+            .filter_map(|old| {
+                imported
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == old.id)
+                    .filter(|profile| !profiles::connection_matches(old, profile))
+                    .map(|_| old.id.clone())
+            })
+            .collect();
+        for id in &changed {
+            // Un perfil importado no incluye secretos: los locales de una conexión cambiada se descartan.
+            security::set(id, "")?;
+            security::set(&ssh_key(id), "")?;
+            security::set(&tls_key(id), "")?;
+            if close(&state, id).await {
+                if let Some(profile) = imported.profiles.iter().find(|p| p.id == *id) {
+                    closed_event("connection_closed", profile, true);
+                }
+            }
+        }
+        profiles::store(&app, &imported.profiles)?;
+        Ok(imported)
+    }
+    .await;
+    match &result {
+        Ok(imported) => log_event!(
+            log::Level::Info,
+            "profiles_imported",
+            "added" => imported.added,
+            "replaced" => imported.replaced,
+            "renamed" => imported.renamed,
+            "skipped" => imported.skipped,
+        ),
+        Err(error) => diagnostics::record_error("import_profiles", error),
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn test_connection(
     profile: ConnectionProfile,
     password: Option<String>,
@@ -192,7 +272,7 @@ pub async fn test_connection(
 ) -> Result<()> {
     let started = Instant::now();
     let result: Result<()> = async {
-        validate(&profile)?;
+        profiles::validate(&profile)?;
         let password = resolve(password, &profile.id, &profile.id)?;
         let ssh_secret = resolve(ssh_secret, &profile.id, &ssh_key(&profile.id))?;
         let tls_passphrase = resolve(

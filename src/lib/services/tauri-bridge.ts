@@ -8,6 +8,9 @@ import type {
   EditValue,
   ExportPayload,
   ImportOutcome,
+  ImportStrategy,
+  ProfileImportPreview,
+  ProfileImportResult,
   QueryResult,
   RedisScanPage,
   TableColumn,
@@ -28,6 +31,13 @@ export const saveProfile = (
   tlsKeyPassphrase: string | null = null
 ) => invoke<ConnectionProfile>('save_profile', { profile, password, sshSecret, tlsKeyPassphrase });
 export const deleteProfile = (id: string) => invoke<void>('delete_profile', { id });
+export const duplicateProfile = (id: string) =>
+  invoke<ConnectionProfile>('duplicate_profile', { id });
+export const exportProfiles = () => invoke<string>('export_profiles');
+export const previewProfileImport = (contents: string) =>
+  invoke<ProfileImportPreview>('preview_profile_import', { contents });
+export const importProfiles = (contents: string, strategy: ImportStrategy) =>
+  invoke<ProfileImportResult>('import_profiles', { contents, strategy });
 export const testConnection = (
   profile: ConnectionProfile,
   password: string | null,

@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration, time::Instant};
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::{
     diagnostics,
@@ -8,7 +8,9 @@ use crate::{
     edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
+    profiles::{self, ConnectionProfile},
     query::{split_statements, valid_page_size, ColumnMeta, QueryResult},
+    readonly,
     state::AppState,
     transfer,
 };
@@ -23,8 +25,16 @@ pub(crate) async fn driver(state: &AppState, id: &str) -> Result<Arc<dyn Databas
         .ok_or_else(|| AppError::Invalid("La conexión está cerrada.".into()))
 }
 
+pub(crate) fn profile_for(app: &AppHandle, id: &str) -> Result<ConnectionProfile> {
+    profiles::load(app)?
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| AppError::Invalid("El perfil ya no existe.".into()))
+}
+
 #[tauri::command]
 pub async fn execute_query(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     query: String,
@@ -46,6 +56,8 @@ pub async fn execute_query(
             ));
         }
         let driver = driver(&state, &id).await?;
+        let profile = profile_for(&app, &id)?;
+        readonly::ensure_query_allowed(&profile, &query)?;
         let mut result = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
             driver.execute_query(&query, page, page_size),
@@ -228,16 +240,23 @@ pub async fn redis_select_database(state: State<'_, AppState>, id: String, db: i
 const MAX_SCRIPT: u64 = 50 * 1024 * 1024;
 
 #[tauri::command]
-pub async fn import_sql(state: State<'_, AppState>, id: String, path: String) -> Result<u64> {
+pub async fn import_sql(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+) -> Result<u64> {
     let started = Instant::now();
     let result: Result<u64> = async {
         let driver = driver(&state, &id).await?;
+        let profile = profile_for(&app, &id)?;
         let unreadable =
             |e: std::io::Error| AppError::Invalid(format!("No se pudo leer el archivo: {e}"));
         if std::fs::metadata(&path).map_err(unreadable)?.len() > MAX_SCRIPT {
             return Err(AppError::Invalid("El archivo supera los 50 MB.".into()));
         }
         let script = std::fs::read_to_string(&path).map_err(unreadable)?;
+        readonly::ensure_script_allowed(&profile, &script)?;
         driver.run_script(&script).await
     }
     .await;

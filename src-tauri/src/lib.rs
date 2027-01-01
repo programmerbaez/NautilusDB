@@ -6,6 +6,7 @@ pub mod error;
 mod logging;
 pub mod profiles;
 pub mod query;
+mod readonly;
 mod security;
 pub mod ssh;
 mod state;
@@ -52,6 +53,10 @@ pub fn run() {
             connections::list_profiles,
             connections::save_profile,
             connections::delete_profile,
+            connections::duplicate_profile,
+            connections::export_profiles,
+            connections::preview_profile_import,
+            connections::import_profiles,
             connections::test_connection,
             connections::connect,
             connections::disconnect,

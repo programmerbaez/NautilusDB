@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import Play from '@lucide/svelte/icons/play';
   import Star from '@lucide/svelte/icons/star';
+  import Lock from '@lucide/svelte/icons/lock';
   import { isTauri } from '@tauri-apps/api/core';
   import { save } from '@tauri-apps/plugin-dialog';
   import QueryEditor from '$lib/components/editor/QueryEditor.svelte';
@@ -640,6 +641,13 @@
     <button type="button" class="btn" title={t('workspace.commentTitle')} disabled={!sqlEditor}
       onclick={() => editor?.toggleComment()}>{t('workspace.comment')}</button>
     <span class="min-w-0 max-w-48 truncate text-muted">{tab.profile.name}</span>
+    {#if tab.profile.readOnly}
+      <span class="inline-flex shrink-0 items-center gap-1 rounded-full border border-control px-2 py-0.5 text-xs text-muted"
+        title={t('workspace.readOnlyTitle')}>
+        <Lock size={12} aria-hidden="true" />
+        {t('workspace.readOnlyBadge')}
+      </span>
+    {/if}
     {#if tab.profile.engine === 'redis'}
       <div class="w-28">
         <Select label={t('redis.database')} value={redisDb} options={redisDbOptions}

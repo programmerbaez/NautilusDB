@@ -384,7 +384,7 @@ impl MongoDriver {
 
     fn ensure_writable(&self, operation: Operation) -> Result<()> {
         if self.read_only && operation.is_write() {
-            return Err(AppError::Invalid(
+            return Err(AppError::ReadOnly(
                 "El perfil está en modo solo lectura; la edición está deshabilitada.".into(),
             ));
         }

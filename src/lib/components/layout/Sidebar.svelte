@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { open as pickFile } from '@tauri-apps/plugin-dialog';
+  import { open as pickFile, save as saveFile } from '@tauri-apps/plugin-dialog';
+  import { isTauri } from '@tauri-apps/api/core';
   import Upload from '@lucide/svelte/icons/upload';
+  import FileDown from '@lucide/svelte/icons/file-down';
+  import FileUp from '@lucide/svelte/icons/file-up';
   import Database from '@lucide/svelte/icons/database';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Copy from '@lucide/svelte/icons/copy';
+  import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
+  import Lock from '@lucide/svelte/icons/lock';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -12,12 +18,14 @@
   import ConnectionDialog from './ConnectionDialog.svelte';
   import ExportDataDialog from './ExportDataDialog.svelte';
   import ImportDataDialog from './ImportDataDialog.svelte';
+  import ProfileImportDialog from './ProfileImportDialog.svelte';
   import SshTrustDialog from './SshTrustDialog.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Skeleton from '$lib/components/ui/Skeleton.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import { errorMessage, sshHostUnknown, t, type SshHostInfo } from '$lib/i18n';
+  import { connections, type ConnectionStatus } from '$lib/stores/connection.svelte';
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
   import { redisState } from '$lib/stores/redis.svelte';
@@ -27,7 +35,13 @@
     navigationState
   } from '$lib/stores/navigation.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
-  import type { ConnectionProfile, DbObject } from '$lib/types/database';
+  import type {
+    ConnectionProfile,
+    DbObject,
+    ProfileColor,
+    ProfileImportPreview,
+    ProfileImportResult
+  } from '$lib/types/database';
 
   interface RedisCatalog {
     keys: string[];
@@ -59,6 +73,9 @@
     target: DbObject | null;
   } | null>(null);
   let exportData = $state<{ profile: ConnectionProfile; object: DbObject } | null>(null);
+  let profileImport = $state<{ contents: string; preview: ProfileImportPreview } | null>(null);
+  let menu = $state<{ profile: ConnectionProfile; x: number; y: number } | null>(null);
+  let menuTrigger: HTMLElement | null = null;
   let root: HTMLElement;
   let confirmButton = $state<HTMLButtonElement>();
   let importRun = $state<HTMLButtonElement>();
@@ -68,8 +85,77 @@
     id: '', name: '', engine: 'postgresql', host: 'localhost', port: 5432,
     database: 'postgres', user: 'postgres', sslMode: 'prefer',
     tlsCaPath: '', tlsClientCertPath: '', tlsClientKeyPath: '', tlsVerifyHostname: true,
-    ssh: null, readOnly: false
+    ssh: null, readOnly: false, group: '', color: '', order: 0
   });
+
+  const colorDots: Record<ProfileColor, string> = {
+    red: 'bg-red-500',
+    amber: 'bg-amber-500',
+    green: 'bg-emerald-500',
+    blue: 'bg-blue-500',
+    purple: 'bg-purple-500',
+    slate: 'bg-slate-500'
+  };
+  const statusDots: Record<ConnectionStatus, string> = {
+    disconnected: 'bg-slate-400',
+    connecting: 'bg-amber-500',
+    connected: 'bg-emerald-500',
+    reconnecting: 'bg-amber-500',
+    error: 'bg-red-500'
+  };
+  const statusText = (status: ConnectionStatus) => t(`sidebar.status.${status}`);
+  const profileColorDot = (color: ProfileColor | '' | undefined) =>
+    color && color in colorDots ? colorDots[color] : '';
+  const profileColorLabel = (color: ProfileColor | '' | undefined) =>
+    color ? t(`connection.color.${color}`) : '';
+
+  const orderedProfiles = $derived.by(() => {
+    const entries = profiles.map((profile, index) => ({ profile, index }));
+    entries.sort((a, b) => (a.profile.order ?? 0) - (b.profile.order ?? 0) || a.index - b.index);
+    return entries;
+  });
+  const profileGroups = $derived.by(() => {
+    const groups: { name: string; profiles: ConnectionProfile[] }[] = [];
+    for (const { profile } of orderedProfiles) {
+      const name = (profile.group ?? '').trim();
+      let group = groups.find((item) => item.name === name);
+      if (!group) {
+        group = { name, profiles: [] };
+        groups.push(group);
+      }
+      group.profiles.push(profile);
+    }
+    return groups.sort((a, b) => {
+      if (!a.name) return -1;
+      if (!b.name) return 1;
+      return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
+    });
+  });
+
+  function connectionMatches(a: ConnectionProfile, b: ConnectionProfile) {
+    return (
+      a.engine === b.engine &&
+      a.host === b.host &&
+      a.port === b.port &&
+      a.database === b.database &&
+      a.user === b.user &&
+      a.sslMode === b.sslMode &&
+      a.tlsCaPath === b.tlsCaPath &&
+      a.tlsClientCertPath === b.tlsClientCertPath &&
+      a.tlsClientKeyPath === b.tlsClientKeyPath &&
+      a.tlsVerifyHostname === b.tlsVerifyHostname &&
+      JSON.stringify(a.ssh ?? null) === JSON.stringify(b.ssh ?? null)
+    );
+  }
+
+  function clearConnectionState(id: string) {
+    delete objects[id];
+    schemaCatalog.clear(id);
+    navigationState.reset(id);
+    clearRedis(id);
+    if (activeObject?.id === id) activeObject = null;
+    session.forget(id);
+  }
 
   async function run(id: string, action: () => Promise<void>) {
     busy = id;
@@ -218,9 +304,19 @@
 
   const open = (p: ConnectionProfile) => run(p.id, async () => {
     if (!objects[p.id]) {
-      const list = await connectWithTrust(p);
-      if (!list) return;
-      await attach(p, list);
+      connections.markConnecting(p.id);
+      try {
+        const list = await connectWithTrust(p);
+        if (!list) {
+          connections.markDisconnected(p.id);
+          return;
+        }
+        await attach(p, list);
+        connections.markConnected(p.id);
+      } catch (error) {
+        connections.markError(p.id);
+        throw error;
+      }
     }
     session.select(p);
   });
@@ -230,6 +326,7 @@
     if (!prompt) return;
     const list = await bridge.connect(prompt.profile.id, fingerprint);
     await attach(prompt.profile, list);
+    connections.markConnected(prompt.profile.id);
     session.select(prompt.profile);
     toasts.success('toast.sshHostTrusted');
   }
@@ -270,12 +367,8 @@
   });
   const shut = (id: string) => run(id, async () => {
     await bridge.disconnect(id);
-    delete objects[id];
-    schemaCatalog.clear(id);
-    navigationState.reset(id);
-    clearRedis(id);
-    if (activeObject?.id === id) activeObject = null;
-    session.forget(id);
+    connections.markDisconnected(id);
+    clearConnectionState(id);
   });
 
   async function startDelete(id: string) {
@@ -292,17 +385,144 @@
 
   const remove = (id: string) => run(id, async () => {
     await bridge.deleteProfile(id);
-    delete objects[id];
-    schemaCatalog.clear(id);
-    navigationState.reset(id);
-    clearRedis(id);
-    session.forget(id);
+    connections.clear(id);
+    clearConnectionState(id);
     confirming = '';
     profiles = await bridge.listProfiles();
     toasts.success('toast.connectionDeleted');
     await tick();
     document.getElementById('object-filter')?.focus();
   });
+
+  async function exportProfiles() {
+    await run('export-profiles', async () => {
+      const contents = await bridge.exportProfiles();
+      let path: string;
+      if (isTauri()) {
+        const chosen = await saveFile({
+          title: t('sidebar.exportProfilesDialogTitle'),
+          defaultPath: t('sidebar.exportProfilesFileName'),
+          filters: [{ name: t('sidebar.exportProfilesFilter'), extensions: ['json'] }]
+        });
+        if (!chosen) return;
+        path = await bridge.saveExportFile(chosen, contents);
+      } else {
+        const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = t('sidebar.exportProfilesFileName');
+        link.click();
+        URL.revokeObjectURL(url);
+        path = link.download;
+      }
+      toasts.success('toast.profilesExported', { path });
+    });
+  }
+
+  async function importProfilesFile() {
+    await run('import-profiles', async () => {
+      const path = await pickFile({
+        filters: [{ name: t('sidebar.importProfilesFilter'), extensions: ['json'] }]
+      });
+      if (typeof path !== 'string' || !path) return;
+      const contents = await bridge.readImportFile(path);
+      const preview = await bridge.previewProfileImport(contents);
+      profileImport = { contents, preview };
+    });
+  }
+
+  async function applyProfileImport(result: ProfileImportResult) {
+    const previous = profiles;
+    const next = await bridge.listProfiles();
+    const byId = new Map(next.map((profile) => [profile.id, profile]));
+    for (const old of previous) {
+      const updated = byId.get(old.id);
+      if (!updated) {
+        connections.clear(old.id);
+        clearConnectionState(old.id);
+        continue;
+      }
+      const connectionChanged = !connectionMatches(old, updated);
+      const behaviorChanged = old.name !== updated.name || old.readOnly !== updated.readOnly;
+      if (connectionChanged || behaviorChanged) {
+        if (!connectionChanged) {
+          try {
+            await bridge.disconnect(old.id);
+          } catch {
+            /* la conexión ya no estaba activa */
+          }
+        }
+        connections.markDisconnected(old.id);
+        clearConnectionState(old.id);
+      }
+    }
+    profiles = next;
+    toasts.success('toast.profilesImported', {
+      added: result.added,
+      replaced: result.replaced,
+      renamed: result.renamed,
+      skipped: result.skipped
+    });
+  }
+
+  function closeMenu(restoreFocus = false) {
+    const trigger = menuTrigger;
+    menu = null;
+    menuTrigger = null;
+    if (restoreFocus && trigger) queueMicrotask(() => trigger.focus());
+  }
+
+  async function openMenu(profile: ConnectionProfile, x: number, y: number, trigger: HTMLElement | null) {
+    menuTrigger = trigger;
+    const left = Math.max(4, Math.min(x, window.innerWidth - 188));
+    const top = Math.max(4, Math.min(y, window.innerHeight - 48));
+    menu = { profile, x: left, y: top };
+    await tick();
+    document.querySelector<HTMLButtonElement>('[data-profile-menu] [role="menuitem"]')?.focus();
+  }
+
+  function toggleMenu(event: MouseEvent, profile: ConnectionProfile) {
+    event.stopPropagation();
+    if (menu?.profile.id === profile.id) {
+      closeMenu(false);
+      return;
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    void openMenu(profile, rect.right, rect.bottom + 4, event.currentTarget as HTMLElement);
+  }
+
+  function openContextMenu(event: MouseEvent, profile: ConnectionProfile) {
+    event.preventDefault();
+    void openMenu(
+      profile,
+      event.clientX,
+      event.clientY,
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    );
+  }
+
+  function onWindowPointerDown(event: PointerEvent) {
+    if (!menu) return;
+    const target = event.target as Element | null;
+    if (target?.closest('[data-profile-menu]') || target?.closest('[data-menu-trigger]')) return;
+    closeMenu(false);
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (menu && event.key === 'Escape') {
+      event.preventDefault();
+      closeMenu(true);
+    }
+  }
+
+  async function duplicateProfile(p: ConnectionProfile) {
+    closeMenu(true);
+    await run('duplicate-profile', async () => {
+      const copy = await bridge.duplicateProfile(p.id);
+      profiles = await bridge.listProfiles();
+      toasts.success('toast.connectionDuplicated', { name: copy.name });
+    });
+  }
 
   $effect(() => {
     if (!pending) return;
@@ -473,6 +693,11 @@
     items[next]?.focus();
   }
 
+  connections.setReconnectHandler(async (profile) => {
+    const current = profiles.find((item) => item.id === profile.id) ?? profile;
+    const list = await bridge.connect(current.id);
+    await attach(current, list);
+  });
   loadInitial();
 </script>
 
@@ -484,6 +709,14 @@
       <span class="truncate">{t('sidebar.connections')}</span>
     </h2>
     <div class="flex shrink-0 items-center gap-0.5">
+      <button type="button" class="icon-btn" aria-label={t('sidebar.exportProfiles')}
+        title={t('sidebar.exportProfilesTitle')} disabled={busy !== '' || loading} onclick={exportProfiles}>
+        <FileDown size={15} aria-hidden="true" />
+      </button>
+      <button type="button" class="icon-btn" aria-label={t('sidebar.importProfiles')}
+        title={t('sidebar.importProfilesTitle')} disabled={busy !== '' || loading} onclick={importProfilesFile}>
+        <FileUp size={15} aria-hidden="true" />
+      </button>
       <button bind:this={importButton} type="button" class="icon-btn" aria-label={t('sidebar.importAria')}
         title={t('sidebar.importTitle')} disabled={busy !== '' || loading} onclick={importFile}>
         <Upload size={15} aria-hidden="true" />
@@ -516,17 +749,44 @@
       {/each}
     </div>
   {:else}
-    {#each profiles as p (p.id)}
-      <div class="flex flex-wrap items-center gap-1 py-1">
-        <button type="button"
-          class="flex min-h-8 min-w-28 flex-1 items-center gap-1.5 truncate rounded-lg px-1.5 text-left hover:bg-bg disabled:opacity-60 {session.current?.profile.id === p.id ? 'font-medium text-fg' : ''}"
-          disabled={busy !== ''} title={t('sidebar.connect')}
-          aria-label={busy === p.id ? t('sidebar.connecting', { name: p.name }) : t('sidebar.connectTo', { name: p.name })}
-          aria-current={session.current?.profile.id === p.id ? 'true' : undefined}
-          onclick={() => open(p)}>
-          {#if busy === p.id}<Spinner />{/if}
-          <span class="truncate">{p.name}</span>
-        </button>
+    {#each profileGroups as group (group.name)}
+      <section aria-label={group.name ? t('sidebar.groupAria', { group: group.name }) : undefined}
+        class={group.name ? 'mb-1' : ''}>
+        {#if group.name}
+          <h3 class="px-1.5 pb-0.5 pt-1 text-xs font-semibold uppercase tracking-wide text-muted">{group.name}</h3>
+        {/if}
+        {#each group.profiles as p (p.id)}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div data-profile-row={p.id} data-profile-group={group.name || undefined}
+            class="flex flex-wrap items-center gap-1 py-1"
+            oncontextmenu={(event) => openContextMenu(event, p)}>
+            <div class="flex min-w-28 flex-1 flex-col">
+              <button type="button"
+                class="flex min-h-8 w-full items-center gap-1.5 rounded-lg px-1.5 text-left hover:bg-bg disabled:opacity-60 {session.current?.profile.id === p.id ? 'font-medium text-fg' : ''}"
+                disabled={busy !== ''} title={t('sidebar.connect')}
+                aria-label={busy === p.id ? t('sidebar.connecting', { name: p.name }) : t('sidebar.connectTo', { name: p.name })}
+                aria-current={session.current?.profile.id === p.id ? 'true' : undefined}
+                onclick={() => open(p)}>
+                {#if busy === p.id}<Spinner />{/if}
+                <span class="flex min-w-0 flex-1 items-center gap-1.5">
+                  {#if p.color}
+                    <span class="inline-block size-2 shrink-0 rounded-full {profileColorDot(p.color)}"
+                      data-color={p.color} title={profileColorLabel(p.color)}></span>
+                  {/if}
+                  <span class="truncate">{p.name}</span>
+                  {#if p.readOnly}
+                    <span class="inline-flex shrink-0 text-muted" title={t('sidebar.readOnlyBadge')} data-readonly="true">
+                      <Lock size={12} aria-hidden="true" />
+                    </span>
+                  {/if}
+                </span>
+              </button>
+              <span class="flex min-w-0 items-center gap-1 px-1.5 text-xs text-muted"
+                data-profile-status={p.id} data-status={connections.status(p.id)}>
+                <span class="inline-block size-1.5 shrink-0 rounded-full {statusDots[connections.status(p.id)]}" aria-hidden="true"></span>
+                <span class="truncate">{statusText(connections.status(p.id))}</span>
+              </span>
+            </div>
         <div class="flex shrink-0 flex-wrap items-center gap-0.5">
           {#if objects[p.id]}
             <button type="button" class="icon-btn" title={t('sidebar.refresh')}
@@ -538,9 +798,15 @@
               <Unplug size={14} aria-hidden="true" />
             </button>
           {/if}
+          <button type="button" class="icon-btn" data-menu-trigger="true"
+            aria-label={t('sidebar.actionsNamed', { name: p.name })} title={t('sidebar.menuAria', { name: p.name })}
+            aria-haspopup="menu" aria-expanded={menu?.profile.id === p.id} disabled={busy !== ''}
+            onclick={(event) => toggleMenu(event, p)}>
+            <EllipsisVertical size={14} aria-hidden="true" />
+          </button>
           <button type="button" class="icon-btn" title={t('sidebar.edit')}
             aria-label={t('sidebar.editNamed', { name: p.name })} disabled={busy !== ''}
-            onclick={() => { clearRedis(p.id); delete objects[p.id]; schemaCatalog.clear(p.id); navigationState.reset(p.id); session.forget(p.id); editing = p; }}>
+            onclick={() => { clearConnectionState(p.id); connections.markDisconnected(p.id); editing = p; }}>
             <Pencil size={14} aria-hidden="true" />
           </button>
           {#if confirming === p.id}
@@ -659,6 +925,8 @@
           </div>
         {/if}
       {/if}
+        {/each}
+      </section>
     {:else}
       <EmptyState text={t('sidebar.empty')} class="px-1 py-2" />
     {/each}
@@ -684,4 +952,32 @@
 {#if exportData}
   <ExportDataDialog profile={exportData.profile} object={exportData.object}
     onclose={() => (exportData = null)} />
+{/if}
+
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeydown} />
+
+{#if menu}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div data-profile-menu role="menu" tabindex="-1" aria-label={t('sidebar.menuAria', { name: menu.profile.name })}
+    class="fixed z-50 min-w-44 rounded-xl border border-control bg-panel p-1 shadow-lg"
+    style="left: {menu.x}px; top: {menu.y}px"
+    onkeydown={(event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
+      }
+    }}>
+    <button type="button" role="menuitem"
+      class="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-bg"
+      onclick={() => void duplicateProfile(menu!.profile)}>
+      <Copy size={14} aria-hidden="true" />
+      {t('sidebar.duplicate')}
+    </button>
+  </div>
+{/if}
+
+{#if profileImport}
+  <ProfileImportDialog contents={profileImport.contents} preview={profileImport.preview}
+    onimported={applyProfileImport} onclose={() => (profileImport = null)} />
 {/if}

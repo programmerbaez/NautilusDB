@@ -1,5 +1,6 @@
 import { defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
-import { errorMessage } from '$lib/i18n';
+import { errorMessage, parseError } from '$lib/i18n';
+import { connections } from './connection.svelte';
 import { toasts } from './toast.svelte';
 import { workbench } from './workbench.svelte';
 import { resultAt, resultsOf } from '$lib/results/result';
@@ -123,6 +124,7 @@ export class Tab {
         this.result = null;
         this.resultIndex = 0;
       }
+      if (parseError(e).code === 'network') connections.reportNetworkFailure(this.profile);
       toasts.errorText(errorMessage(e));
     } finally {
       this.busy = false;
@@ -264,6 +266,7 @@ class Session {
       await tab.run(tab.text);
     } catch (e) {
       tab.error = e;
+      if (parseError(e).code === 'network') connections.reportNetworkFailure(profile);
       toasts.errorText(errorMessage(e));
     }
   }

@@ -57,6 +57,9 @@ fn profile(engine: Engine, port: u16, user: &str, database: &str) -> ConnectionP
         tls_verify_hostname: true,
         ssh: None,
         read_only: false,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     }
 }
 

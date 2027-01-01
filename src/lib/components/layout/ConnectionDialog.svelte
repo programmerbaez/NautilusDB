@@ -6,7 +6,7 @@
   import { errorMessage, sshHostUnknown, t, type SshHostInfo } from '$lib/i18n';
   import { saveProfile, testConnection } from '$lib/services/tauri-bridge';
   import { toasts } from '$lib/stores/toast.svelte';
-  import type { ConnectionProfile, Engine, SshAuth, SslMode } from '$lib/types/database';
+  import type { ConnectionProfile, Engine, ProfileColor, SshAuth, SslMode } from '$lib/types/database';
 
   interface Props {
     profile: ConnectionProfile;
@@ -19,6 +19,9 @@
   let form = $state({
     ...profile,
     readOnly: profile.readOnly ?? false,
+    group: profile.group ?? '',
+    color: (profile.color ?? '') as ProfileColor | '',
+    order: profile.order ?? 0,
     tlsVerifyHostname: profile.engine === 'mongodb' ? true : profile.tlsVerifyHostname,
     ssh: profile.ssh
       ? {
@@ -51,6 +54,15 @@
     { value: 'password', label: t('connection.sshAuthPassword') },
     { value: 'key', label: t('connection.sshAuthKey') },
     { value: 'agent', label: t('connection.sshAuthAgent') }
+  ]);
+  const colorOptions = $derived<{ value: ProfileColor | ''; label: string }[]>([
+    { value: '', label: t('connection.colorNone') },
+    { value: 'red', label: t('connection.color.red') },
+    { value: 'amber', label: t('connection.color.amber') },
+    { value: 'green', label: t('connection.color.green') },
+    { value: 'blue', label: t('connection.color.blue') },
+    { value: 'purple', label: t('connection.color.purple') },
+    { value: 'slate', label: t('connection.color.slate') }
   ]);
 
   const engineDefaults: { value: Engine; port: number; user: string; database: string }[] = [
@@ -130,6 +142,14 @@
     resetSshResult();
   }
 
+  function payload(): ConnectionProfile {
+    const snapshot = $state.snapshot(form) as ConnectionProfile;
+    const order = Number(snapshot.order);
+    snapshot.order = Number.isFinite(order) ? Math.max(0, Math.trunc(order)) : 0;
+    snapshot.group = snapshot.group?.trim() ?? '';
+    return snapshot;
+  }
+
   const secret = () => (forget ? '' : password || null);
   const tlsSecret = () => (showTls ? tlsKeyPassphrase || null : null);
   // Con ssh-agent se envía vacío para no conservar un secreto guardado de otro modo.
@@ -155,7 +175,7 @@
   }
 
   const test = () => run(async () => {
-    await testConnection($state.snapshot(form), secret(), sshSecretValue(), tlsSecret());
+    await testConnection(payload(), secret(), sshSecretValue(), tlsSecret());
     statusOk = true;
   });
 
@@ -164,7 +184,7 @@
     if (!trust) return;
     run(async () => {
       await testConnection(
-        $state.snapshot(form),
+        payload(),
         secret(),
         sshSecretValue(),
         tlsSecret(),
@@ -177,7 +197,7 @@
   function save(event: SubmitEvent) {
     event.preventDefault();
     run(async () => {
-      await saveProfile($state.snapshot(form), secret(), sshSecretValue(), tlsSecret());
+      await saveProfile(payload(), secret(), sshSecretValue(), tlsSecret());
       toasts.success('toast.connectionSaved');
       onsaved();
     });
@@ -195,6 +215,19 @@
       <Select label={t('connection.engine')} value={form.engine} options={engines} onchange={setEngine} />
     </div>
     <label class="grid gap-1">{t('connection.name')}<input class="field" bind:value={form.name} required /></label>
+    <div class="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
+      <label class="grid gap-1">{t('connection.group')}
+        <input class="field" bind:value={form.group} maxlength={80} placeholder={t('connection.groupPlaceholder')} />
+      </label>
+      <label class="grid gap-1">{t('connection.order')}
+        <input class="field" type="number" min="0" step="1" bind:value={form.order} />
+      </label>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <span>{t('connection.color')}</span>
+      <Select label={t('connection.color')} value={form.color} options={colorOptions}
+        onchange={(value) => (form.color = value)} />
+    </div>
     {#if form.engine === 'sqlite'}
       <label class="grid gap-1">{t('connection.file')}<input class="field" bind:value={form.database} required /></label>
       <button type="button" class="btn" onclick={pick}>{t('connection.pickFile')}</button>

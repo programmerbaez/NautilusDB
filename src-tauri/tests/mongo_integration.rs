@@ -43,6 +43,9 @@ async fn mongo_driver(database: &str, read_only: bool) -> Arc<dyn DatabaseDriver
         tls_verify_hostname: true,
         ssh: None,
         read_only,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     };
     connect(&profile, None, None, None).await.unwrap()
 }

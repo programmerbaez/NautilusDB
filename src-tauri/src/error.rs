@@ -12,6 +12,7 @@ pub enum ErrorCode {
     Timeout,
     Driver,
     Invalid,
+    ReadOnly,
     Keyring,
     Storage,
     Update,
@@ -38,6 +39,7 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::Driver => "driver",
             Self::Invalid => "invalid",
+            Self::ReadOnly => "readonly",
             Self::Keyring => "keyring",
             Self::Storage => "storage",
             Self::Update => "update",
@@ -72,6 +74,9 @@ impl ErrorCode {
                 "Revisa la consulta, los permisos del usuario y el estado del servidor de base de datos.",
             ),
             Self::Invalid => None,
+            Self::ReadOnly => Some(
+                "Desactiva el modo solo lectura en los datos de la conexión para ejecutar escrituras.",
+            ),
             Self::Keyring => Some("Desbloquea el llavero del sistema y vuelve a intentarlo."),
             Self::Storage => {
                 Some("Revisa los permisos del archivo o de la carpeta de configuración de la aplicación.")
@@ -93,6 +98,7 @@ impl ErrorCode {
             Self::Timeout => "Tiempo de espera agotado",
             Self::Driver => "Error del motor de base de datos",
             Self::Invalid => "",
+            Self::ReadOnly => "Solo lectura",
             Self::Keyring => "Error del llavero del sistema",
             Self::Storage => "Error de almacenamiento",
             Self::Update => "Error al actualizar la aplicación",
@@ -103,6 +109,7 @@ impl ErrorCode {
 #[derive(Debug)]
 pub enum AppError {
     Invalid(String),
+    ReadOnly(String),
     Database(sqlx::Error),
     Keyring(keyring::Error),
     Driver(String),
@@ -132,6 +139,7 @@ impl AppError {
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::Invalid(_) => ErrorCode::Invalid,
+            Self::ReadOnly(_) => ErrorCode::ReadOnly,
             Self::Database(error) => classify_sqlx(error),
             Self::Keyring(_) => ErrorCode::Keyring,
             Self::Driver(message) => classify_text(message).unwrap_or(ErrorCode::Driver),
@@ -151,7 +159,7 @@ impl AppError {
     /// Detalle técnico sin el prefijo ni la acción, apto para localizar en la UI.
     pub fn detail(&self) -> String {
         match self {
-            Self::Invalid(message) => message.clone(),
+            Self::Invalid(message) | Self::ReadOnly(message) => message.clone(),
             Self::Database(error) => error.to_string(),
             Self::Keyring(error) => error.to_string(),
             Self::Driver(message)
@@ -324,6 +332,15 @@ mod tests {
             AppError::Invalid("Falta el host.".into()).code(),
             ErrorCode::Invalid
         );
+        let read_only = AppError::ReadOnly(
+            "El perfil está en modo solo lectura; la consulta escribe datos.".into(),
+        );
+        assert_eq!(read_only.code(), ErrorCode::ReadOnly);
+        assert_eq!(read_only.code().as_str(), "readonly");
+        assert!(read_only.to_string().contains("solo lectura"));
+        let value = serde_json::to_value(&read_only).unwrap();
+        assert_eq!(value["code"], "readonly");
+        assert!(value["action"].as_str().unwrap().contains("solo lectura"));
         assert_eq!(
             AppError::Update("firma inválida".into()).code(),
             ErrorCode::Update

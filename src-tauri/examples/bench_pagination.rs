@@ -415,6 +415,9 @@ async fn bench_sqlite(settings: &Settings) -> BenchResult<()> {
         tls_verify_hostname: true,
         ssh: None,
         read_only: false,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     };
     let driver = connect(&profile, None, None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
@@ -505,6 +508,9 @@ async fn bench_postgres(settings: &Settings) -> BenchResult<()> {
         tls_verify_hostname: true,
         ssh: None,
         read_only: false,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     };
     let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
@@ -601,6 +607,9 @@ async fn bench_mysql(settings: &Settings) -> BenchResult<()> {
         tls_verify_hostname: true,
         ssh: None,
         read_only: false,
+        group: String::new(),
+        color: String::new(),
+        order: 0,
     };
     let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";

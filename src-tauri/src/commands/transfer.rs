@@ -1,13 +1,14 @@
 use std::time::Instant;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
-use super::queries::driver;
+use super::queries::{driver, profile_for};
 use crate::{
     diagnostics,
     error::{AppError, Result},
     log_event,
     query::Cell,
+    readonly,
     state::AppState,
     transfer::{ExportPayload, ImportOutcome, TableColumn},
 };
@@ -81,6 +82,7 @@ pub async fn export_table(
 
 #[tauri::command]
 pub async fn import_rows(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     schema: String,
@@ -96,6 +98,8 @@ pub async fn import_rows(
             )));
         }
         let driver = driver(&state, &id).await?;
+        let profile = profile_for(&app, &id)?;
+        readonly::ensure_writable(&profile, "no se pueden importar filas")?;
         driver.import_rows(&schema, &table, columns, rows).await
     }
     .await;
