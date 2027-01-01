@@ -47,6 +47,12 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - Indicador de filas afectadas con toast, refresco de la página actual tras guardar y retroceso de página si queda vacía.
 - Pruebas puras y Playwright de edición inline (comillas, caracteres especiales, `NULL` y binarios), inserción, eliminación confirmada, errores del backend, bloqueos por vista/sin PK/expresión/perfil de solo lectura, MongoDB y Redis; pruebas Rust de detección de claves y CRUD transaccional por motor.
 - Ayuda integrada y `README.md` actualizados con la edición de datos, atajos y límites.
+- Cuadrícula de resultados con barra de herramientas siempre visible: filtro rápido de las filas de la página actual (sin distinguir acentos ni mayúsculas), contador de coincidencias, selector de formato de copia TSV/CSV y acciones para copiar celda, fila activa y tabla completa con cabeceras y escape correcto de comillas, delimitadores y saltos de línea.
+- Diálogo **Detalle de celda** que muestra el valor completo sin truncar aunque supere 300 caracteres, con JSON formateado sin pérdida y valor original plegables, representación hexadecimal y Base64 de binarios y botón para copiar el valor exacto; se abre desde la barra, con `Alt+Enter`, `Enter` o doble clic en resultados no editables.
+- Ordenación por columna con ciclo ascendente, descendente y sin orden: en cliente de forma estable (NULL siempre al final, números decimales exactos, texto con orden natural y fechas por instante) y en SQL, cuando la sentencia es un `SELECT`/`WITH ... SELECT` de lectura seguro, reejecuta con `ORDER BY` citado según el dialecto insertado antes de `LIMIT`/`OFFSET`/`FETCH`; se rechaza en consultas con `ORDER BY`, `UNION`/`INTERSECT`/`EXCEPT`, `INTO`, DML, `SHOW` o varias sentencias, y la consulta ejecutada conserva el texto original de la pestaña y el historial.
+- Redimensionado de columnas con el ratón (48–800 px), doble clic para restablecer y manejador accesible por teclado (flechas ±8 px, `Shift` ±32 px, `Inicio`/`Supr`/`Retroceso` restablecen); los anchos se recuerdan por pestaña en el snapshot de sesión (`columnWidths`, saneado y limitado a 200 entradas).
+- Diálogo **Opciones de exportación** antes de guardar resultados y documentos: CSV con delimitador coma, punto y coma o tabulador, cabeceras opcionales y `NULL` como campo vacío o literal; JSON con sangría opcional; SQL `INSERT` con tabla destino editable, esquema opcional y dialecto PostgreSQL, MariaDB/MySQL o SQLite, validando que la tabla no quede vacía.
+- Pruebas unitarias de serialización CSV/TSV/JSON/SQL con opciones y escape, comparación numérica exacta, orden estable con NULL al final, filtro normalizado, inyección segura de `ORDER BY` y saneado/persistencia de anchos; pruebas Playwright de copia, detalle, orden SQL y cliente, filtro, redimensionado persistente y exportación configurada accesible.
 
 
 - Redis: catálogo del explorador paginado con `SCAN` y búsqueda incremental por patrón literal, sin corte fijo en 500 claves ni aviso de límite, mediante el comando `redis_scan` y el botón **Cargar más claves**.
@@ -94,6 +100,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `README.md` actualizado para retirar el antiguo corte de 500 claves y documentar `SCAN` paginado, la búsqueda incremental, el selector de base, la visualización por tipo, la confirmación de comandos de escritura, los comandos bloqueantes y la ayuda del editor Redis.
 - `README.md` actualizado con la sintaxis MongoDB ampliada, la base por consulta, la paginación de agregaciones y las operaciones de escritura desde el editor.
 - El editor de MongoDB muestra la ayuda expandida al abrir una colección y las plantillas reemplazan la consulta; el scroller de CodeMirror es enfocable por teclado cuando el contenido se desborda.
+- **Exportar datos** en resultados abre ahora un diálogo de opciones específico del formato elegido y la barra de resultados se reorganiza en una sola fila desplazable para seguir siendo usable con zoom del 200 %.
+- El snapshot de sesión persiste los anchos de columna por pestaña y la pestaña conserva por separado la consulta ejecutada original y la consulta aplicada con `ORDER BY` o paginación, de modo que refrescar o paginar no pierde el texto ni el historial del usuario.
 
 ### Documentación
 
@@ -106,6 +114,8 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - `README.md` documenta el historial privado (opt-out, límite, caducidad, redacción, exportación y borrado), el aviso de privacidad y la evaluación de almacenamiento alternativo.
 - `README.md` y la ayuda integrada documentan la exportación e importación de datos (CSV, JSON, SQL y volcado SQL), formatos, mapeo, validación, transacción todo o nada, límites de 50 MB y 500 000 filas y seguridad de la importación.
 - `CHANGELOG.md` actualizado con la exportación e importación de datos y sus pruebas.
+- `README.md` actualizado con la copia de celdas/filas/tablas, el detalle de celda, la ordenación cliente y SQL segura, el filtro rápido, el redimensionado persistente y las opciones de exportación.
+- `CHANGELOG.md` actualizado con la cuadrícula de resultados, el detalle de celda, el orden y filtro, el redimensionado de columnas, las opciones de exportación y sus pruebas.
 
 ## [0.1.0] - 2026-12-30
 

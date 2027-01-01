@@ -30,6 +30,12 @@ function csvField(value: string, delimiter: string): string {
   return needsCsvQuotes(value, delimiter) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
+export interface CsvOptions {
+  headers?: boolean;
+  nullText?: string;
+  lineEnding?: '\n' | '\r\n';
+}
+
 function csvHeader(columns: ColumnMeta[], delimiter: string): string {
   return columns.map((column) => csvField(column.name, delimiter)).join(delimiter);
 }
@@ -51,21 +57,24 @@ export function cellToPlainString(cell: Cell): string {
   }
 }
 
-function csvCell(cell: Cell, delimiter: string): string {
-  if (cell.kind === 'null') return '';
+function csvCell(cell: Cell, delimiter: string, nullText = ''): string {
+  if (cell.kind === 'null') return nullText === '' ? '' : csvField(nullText, delimiter);
   return csvField(cellToPlainString(cell), delimiter);
 }
 
 export function tableToCsv(
   columns: ColumnMeta[],
   rows: Cell[][],
-  delimiter = ','
+  delimiter = ',',
+  options: CsvOptions = {}
 ): string {
-  const lines = [csvHeader(columns, delimiter)];
+  const lines: string[] = [];
+  if (options.headers !== false) lines.push(csvHeader(columns, delimiter));
+  const nullText = options.nullText ?? '';
   for (const row of rows) {
-    lines.push(row.map((cell) => csvCell(cell, delimiter)).join(delimiter));
+    lines.push(row.map((cell) => csvCell(cell, delimiter, nullText)).join(delimiter));
   }
-  return `${lines.join('\n')}\n`;
+  return `${lines.join(options.lineEnding ?? '\n')}${options.lineEnding ?? '\n'}`;
 }
 
 function jsonValue(cell: Cell): string {
@@ -95,14 +104,17 @@ function jsonValue(cell: Cell): string {
   }
 }
 
-export function tableToJson(columns: ColumnMeta[], rows: Cell[][]): string {
+export function tableToJson(columns: ColumnMeta[], rows: Cell[][], pretty = false): string {
+  if (rows.length === 0) return '[]\n';
   const lines = rows.map((row) => {
     const entries = columns.map(
       (column, index) => `${JSON.stringify(column.name)}: ${jsonValue(row[index] ?? { kind: 'null' })}`
     );
+    if (pretty) {
+      return `  {\n${entries.map((entry) => `    ${entry}`).join(',\n')}\n  }`;
+    }
     return `    { ${entries.join(', ')} }`;
   });
-  if (lines.length === 0) return '[]\n';
   return `[\n${lines.join(',\n')}\n]\n`;
 }
 
@@ -222,12 +234,16 @@ function documentColumns(documents: unknown[]): ColumnMeta[] {
   return columns;
 }
 
-export function documentsToJson(documents: unknown[]): string {
+export function documentsToJson(documents: unknown[], pretty = true): string {
   if (documents.length === 0) return '[]\n';
-  return `${JSON.stringify(documents, null, 2)}\n`;
+  return `${JSON.stringify(documents, null, pretty ? 2 : 0)}\n`;
 }
 
-export function documentsToCsv(documents: unknown[], delimiter = ','): string {
+export function documentsToCsv(
+  documents: unknown[],
+  delimiter = ',',
+  options: CsvOptions = {}
+): string {
   const flatColumns = documentColumns(documents);
   const hasScalar = documents.some(
     (document) => !document || typeof document !== 'object' || Array.isArray(document)
@@ -243,7 +259,7 @@ export function documentsToCsv(documents: unknown[], delimiter = ','): string {
         : { valor: document };
     return columns.map((column) => documentCell(record[column.name]));
   });
-  return tableToCsv(columns, rows, delimiter);
+  return tableToCsv(columns, rows, delimiter, options);
 }
 
 /** Convierte el valor crudo de un JSON lossless a celda de texto para importación. */

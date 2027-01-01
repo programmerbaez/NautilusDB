@@ -35,7 +35,9 @@ export class Tab {
   resultIndex = $state(0);
   /** Marca una pestaña reconstruida tras reiniciar, aún sin resultado. */
   restored = $state(false);
+  columnWidths = $state<Record<string, number>>({});
   private executed = $state('');
+  private applied = $state('');
   title = $state('');
 
   constructor(readonly profile: ConnectionProfile, title = profile.name) {
@@ -50,6 +52,10 @@ export class Tab {
     return this.executed;
   }
 
+  get appliedQuery(): string {
+    return this.applied;
+  }
+
   get results(): SingleQueryResult[] {
     return resultsOf(this.result);
   }
@@ -59,7 +65,7 @@ export class Tab {
   }
 
   snapshot(): TabSnapshot {
-    return {
+    const snapshot: TabSnapshot = {
       profileId: this.profile.id,
       title: this.title,
       text: this.text,
@@ -67,6 +73,10 @@ export class Tab {
       executed: this.executed,
       resultIndex: this.resultIndex
     };
+    if (Object.keys(this.columnWidths).length) {
+      snapshot.columnWidths = { ...this.columnWidths };
+    }
+    return snapshot;
   }
 
   hydrate(snapshot: TabSnapshot) {
@@ -74,7 +84,9 @@ export class Tab {
     this.text = snapshot.text;
     this.page = snapshot.page;
     this.executed = snapshot.executed;
+    this.applied = snapshot.executed;
     this.resultIndex = snapshot.resultIndex;
+    this.columnWidths = { ...(snapshot.columnWidths ?? {}) };
     this.restored = true;
   }
 
@@ -84,7 +96,7 @@ export class Tab {
     this.resultIndex = Math.min(Math.max(0, index), results.length - 1);
   }
 
-  async run(query: string, page = 0, record = true) {
+  async run(query: string, page = 0, record = true, preserveExecuted = false) {
     if (this.busy || !query.trim()) return;
     const pageSize = page === 0 ? workbench.pageSize : this.pageSize;
     this.busy = true;
@@ -101,7 +113,8 @@ export class Tab {
         workbench.queryTimeout
       );
       this.resultIndex = 0;
-      this.executed = query;
+      if (!preserveExecuted) this.executed = query;
+      this.applied = query;
       this.page = page;
       this.pageSize = pageSize;
     } catch (e) {
@@ -118,21 +131,22 @@ export class Tab {
 
   /** Re-ejecuta la consulta actual en la misma página sin registrarla en el historial. */
   async refresh() {
-    if (this.busy || !this.executed.trim()) return;
+    const query = this.applied || this.executed;
+    if (this.busy || !query.trim()) return;
     const previous = this.resultIndex;
-    await this.run(this.executed, this.page, false);
+    await this.run(query, this.page, false, true);
     if (this.result?.type === 'multi') {
       this.selectResult(previous);
       return;
     }
     if (this.result?.type === 'table' && this.result.rows.length === 0 && this.page > 0) {
-      await this.run(this.executed, this.page - 1, false);
+      await this.run(query, this.page - 1, false, true);
     }
   }
 
   turn(step: number) {
     if (this.result?.type === 'multi') return;
-    return this.run(this.executed, Math.max(0, this.page + step));
+    return this.run(this.applied || this.executed, Math.max(0, this.page + step), false, true);
   }
 }
 

@@ -46,20 +46,27 @@ test('exporta resultados a CSV, JSON y SQL desde el menú de resultados', async 
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
 
-  await trigger.click();
-  await page.getByRole('menuitem', { name: 'CSV', exact: true }).click();
+  async function exportWithDefaults(format: 'CSV' | 'JSON' | 'SQL (INSERT)') {
+    await trigger.click();
+    await page.getByRole('menuitem', { name: format, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Opciones de exportación' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(`Exportar datos en ${format}`)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Exportar', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  await exportWithDefaults('CSV');
   await expect(
     page.getByRole('status').filter({ hasText: 'Datos exportados en /tmp/nautilus-orders.csv' })
   ).toBeVisible();
 
-  await trigger.click();
-  await page.getByRole('menuitem', { name: 'JSON', exact: true }).click();
+  await exportWithDefaults('JSON');
   await expect(
     page.getByRole('status').filter({ hasText: 'Datos exportados en /tmp/nautilus-orders.json' })
   ).toBeVisible();
 
-  await trigger.click();
-  await page.getByRole('menuitem', { name: 'SQL (INSERT)' }).click();
+  await exportWithDefaults('SQL (INSERT)');
   await expect(
     page.getByRole('status').filter({ hasText: 'Datos exportados en /tmp/nautilus-orders.sql' })
   ).toBeVisible();

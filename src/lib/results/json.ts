@@ -131,3 +131,32 @@ export function stringifyJsonLossless(value: unknown): string {
   }
   return JSON.stringify(value);
 }
+
+
+/** Formatea JSON con sangría conservando el texto exacto de los números. */
+export function prettyJsonLossless(value: unknown, indent = 2): string {
+  const pad = (depth: number) => ' '.repeat(depth * indent);
+  function format(item: unknown, depth: number): string {
+    if (item === null || item === undefined) return 'null';
+    if (item instanceof JsonNumber) return item.text;
+    if (typeof item === 'string') return JSON.stringify(item);
+    if (typeof item === 'boolean') return item ? 'true' : 'false';
+    if (typeof item === 'number') return Number.isFinite(item) ? String(item) : 'null';
+    if (Array.isArray(item)) {
+      if (item.length === 0) return '[]';
+      return `[\n${item
+        .map((entry) => `${pad(depth + 1)}${format(entry, depth + 1)}`)
+        .join(',\n')}\n${pad(depth)}]`;
+    }
+    if (typeof item === 'object') {
+      const object = item as Record<string, unknown>;
+      const keys = Object.keys(object);
+      if (keys.length === 0) return '{}';
+      return `{\n${keys
+        .map((key) => `${pad(depth + 1)}${JSON.stringify(key)}: ${format(object[key], depth + 1)}`)
+        .join(',\n')}\n${pad(depth)}}`;
+    }
+    return JSON.stringify(item);
+  }
+  return format(value, 0);
+}

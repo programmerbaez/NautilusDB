@@ -1256,6 +1256,67 @@ export function mockTauri(options: MockOptions = {}) {
             return { type: 'multi', results };
           }
         }
+        if (/grid_sample/i.test(query)) {
+          const longDetail =
+            'Línea 1 con "comillas", coma y salto\n' + 'x'.repeat(340) + ' FIN';
+          return {
+            type: 'table',
+            columns: [
+              { name: 'id', typeName: 'bigint', kind: 'number' },
+              { name: 'nombre', typeName: 'text', kind: 'text' },
+              { name: 'detalle', typeName: 'text', kind: 'text' },
+              { name: 'activo', typeName: 'boolean', kind: 'bool' },
+              { name: 'creado', typeName: 'timestamptz', kind: 'date' },
+              { name: 'payload', typeName: 'bytea', kind: 'binary' },
+              { name: 'meta', typeName: 'jsonb', kind: 'json' }
+            ],
+            rows: [
+              [
+                { kind: 'number', value: '10' },
+                { kind: 'text', value: 'Ana "la jefa"' },
+                { kind: 'text', value: longDetail },
+                { kind: 'bool', value: true },
+                { kind: 'date', value: '2026-12-30T12:34:56+00:00' },
+                { kind: 'binary', base64: '/wD+', length: 3 },
+                {
+                  kind: 'json',
+                  value:
+                    '{"n":9007199254740993,"activo":true,"texto":"a,b","nulos":{"x":null}}'
+                }
+              ],
+              [
+                { kind: 'number', value: '2' },
+                { kind: 'text', value: 'Luis' },
+                { kind: 'text', value: '' },
+                { kind: 'bool', value: false },
+                { kind: 'date', value: '2026-12-29T00:00:00+00:00' },
+                { kind: 'binary', base64: '', length: 0 },
+                { kind: 'json', value: '{"vacio":true}' }
+              ],
+              [
+                { kind: 'number', value: '100' },
+                { kind: 'text', value: 'Ángela' },
+                { kind: 'text', value: "O'Brien" },
+                { kind: 'null' },
+                { kind: 'null' },
+                { kind: 'null' },
+                { kind: 'null' }
+              ],
+              [
+                { kind: 'number', value: '3' },
+                { kind: 'text', value: 'Zoe' },
+                { kind: 'null' },
+                { kind: 'bool', value: true },
+                { kind: 'date', value: '2026-12-31T23:59:59+00:00' },
+                { kind: 'binary', base64: 'AQID', length: 3 },
+                { kind: 'json', value: '{roto' }
+              ]
+            ],
+            affected: 0,
+            hasMore: false,
+            edit: null
+          };
+        }
         if (/typed/i.test(query)) {
           return {
             type: 'table',

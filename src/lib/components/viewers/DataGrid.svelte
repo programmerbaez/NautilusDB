@@ -1,12 +1,17 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import JsonTree from './JsonTree.svelte';
+  import CellDetailDialog from './CellDetailDialog.svelte';
   import ConfirmDeleteDialog from '$lib/components/ui/ConfirmDeleteDialog.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import { errorMessage, t } from '$lib/i18n';
+  import type { MessageKey } from '$lib/i18n/catalog';
   import { toasts } from '$lib/stores/toast.svelte';
   import { cellCopyText, cellPreview, cellTitle } from '$lib/results/cells';
+  import { filterRows, sortRows, type SortDirection } from '$lib/results/grid';
   import { writeClipboard } from '$lib/utils/clipboard';
   import { parseJsonLossless } from '$lib/results/json';
+  import { tableToCsv } from '$lib/transfer/formats';
   import {
     changedValues,
     insertDrafts,
@@ -31,6 +36,11 @@
     edit = null,
     editable = false,
     readOnlyReason = '',
+    sort = $bindable<{ column: number; direction: SortDirection } | null>(null),
+    filter = $bindable(''),
+    columnWidths = {},
+    onsort,
+    onwidthschange,
     onupdate,
     oninsert,
     ondelete
@@ -40,18 +50,24 @@
     edit?: TableEdit | null;
     editable?: boolean;
     readOnlyReason?: string;
+    sort?: { column: number; direction: SortDirection } | null;
+    filter?: string;
+    columnWidths?: Record<string, number>;
+    onsort?: (column: number) => void;
+    onwidthschange?: (widths: Record<string, number>) => void;
     onupdate?: (keys: EditValue[], changes: EditValue[]) => Promise<number>;
     oninsert?: (values: EditValue[]) => Promise<number>;
     ondelete?: (keys: EditValue[]) => Promise<number>;
   } = $props();
 
   const ROW = 26;
-  const HEADER = 26;
+  const HEADER = 32;
   let top = $state(0);
   let height = $state(0);
   let activeRow = $state(0);
   let activeCol = $state(0);
   let expanded = $state<{ row: number; col: number } | null>(null);
+  let detail = $state<{ column: ColumnMeta; cell: Cell; rowNumber: number } | null>(null);
   let scroller: HTMLDivElement;
   let mode = $state<'edit' | 'insert' | null>(null);
   let editingRow = $state(-1);
@@ -61,11 +77,25 @@
   let pendingDelete = $state(false);
   let deleteKeys = $state.raw<EditValue[] | null>(null);
   let deleteSummary = $state('');
+  let copyFormat = $state<'tsv' | 'csv'>('tsv');
+  // svelte-ignore state_referenced_locally
+  let widthOverrides = $state<Record<string, number>>({ ...columnWidths });
+  let resizing = $state<{ col: number; startX: number; startWidth: number } | null>(null);
+
+  const filteredRows = $derived(filterRows(rows, columns, filter));
+  const viewRows = $derived(
+    sort ? sortRows(filteredRows, sort.column, sort.direction) : filteredRows
+  );
+  const copyOptions = $derived([
+    { value: 'tsv' as const, label: t('grid.copyTsv') },
+    { value: 'csv' as const, label: t('grid.copyCsv') }
+  ]);
+  const copyDelimiter = $derived(copyFormat === 'tsv' ? '\t' : ',');
   // Solo se montan las filas visibles, con un pequeño margen.
   const first = $derived(Math.max(0, Math.floor(top / ROW) - 10));
-  const last = $derived(Math.min(rows.length, first + Math.ceil(height / ROW) + 20));
+  const last = $derived(Math.min(viewRows.length, first + Math.ceil(height / ROW) + 20));
   // Anchos fijos calculados con una muestra, para que no salten al desplazarse.
-  const widths = $derived(columns.map((column, i) => {
+  const autoWidths = $derived(columns.map((column, i) => {
     const header = column.name.length + (column.typeName ? column.typeName.length + 1 : 0);
     const longest = rows.slice(0, 50).reduce((n, row) => {
       const cell = row[i];
@@ -73,8 +103,11 @@
     }, header);
     return Math.min(360, Math.max(64, longest * 8 + 20));
   }));
+  const widths = $derived(
+    columns.map((column, i) => widthOverrides[column.name] ?? autoWidths[i] ?? 64)
+  );
   const tableWidth = $derived(widths.reduce((a, b) => a + b, 0));
-  const expandedCell = $derived(expanded ? rows[expanded.row]?.[expanded.col] ?? null : null);
+  const expandedCell = $derived(expanded ? viewRows[expanded.row]?.row[expanded.col] ?? null : null);
   const expandedColumn = $derived(expanded ? columns[expanded.col] ?? null : null);
   const expandedJson = $derived.by(() => {
     const cell = expandedCell;
@@ -92,20 +125,39 @@
     edit ? `${edit.schema ? `${edit.schema}.` : ''}${edit.table}` : ''
   );
   const activeKeys = $derived(
-    editable && edit && rows.length
-      ? keysForRow(edit, columns, rows[Math.min(activeRow, rows.length - 1)] ?? [])
+    editable && edit && viewRows.length
+      ? keysForRow(edit, columns, viewRows[Math.min(activeRow, viewRows.length - 1)]?.row ?? [])
       : null
   );
 
+  $effect(() => {
+    const count = viewRows.length;
+    if (!count) {
+      activeRow = 0;
+      activeCol = Math.min(activeCol, Math.max(0, columns.length - 1));
+      return;
+    }
+    if (activeRow >= count) activeRow = count - 1;
+    if (activeCol >= columns.length) activeCol = Math.max(0, columns.length - 1);
+  });
+
+  $effect(() => {
+    void filter;
+    void sort?.column;
+    void sort?.direction;
+    expanded = null;
+    detail = null;
+  });
+
   function clampCell(row: number, col: number) {
     return [
-      Math.min(Math.max(0, row), Math.max(0, rows.length - 1)),
+      Math.min(Math.max(0, row), Math.max(0, viewRows.length - 1)),
       Math.min(Math.max(0, col), Math.max(0, columns.length - 1))
     ] as const;
   }
 
   async function moveTo(row: number, col: number) {
-    if (!rows.length || !columns.length) return;
+    if (!viewRows.length || !columns.length) return;
     const [nextRow, nextCol] = clampCell(row, col);
     activeRow = nextRow;
     activeCol = nextCol;
@@ -132,6 +184,14 @@
     return expanded?.row === row && expanded?.col === col;
   }
 
+  function openDetail(row = activeRow, col = activeCol) {
+    const entry = viewRows[row];
+    const column = columns[col];
+    const cell = entry?.row[col];
+    if (!entry || !column || !cell) return;
+    detail = { column, cell, rowNumber: entry.index + 1 };
+  }
+
   function onCellClick(event: MouseEvent, row: number, col: number, cell: Cell) {
     if (mode !== null) return;
     if (cell.kind !== 'json') return;
@@ -140,15 +200,102 @@
     toggleJson(row, col);
   }
 
-  async function copyCell(row: number, col: number) {
-    const cell = rows[row]?.[col];
-    if (!cell) return;
+  async function copyText(
+    text: string,
+    successKey: MessageKey,
+    params?: Record<string, string | number>
+  ) {
     try {
-      await writeClipboard(cellCopyText(cell));
-      toasts.success('grid.copied');
+      await writeClipboard(text);
+      toasts.success(successKey, params);
     } catch {
       toasts.error('grid.copyFailed');
     }
+  }
+
+  async function copyCell(row = activeRow, col = activeCol) {
+    const cell = viewRows[row]?.row[col];
+    if (!cell) return;
+    await copyText(cellCopyText(cell), 'grid.copied');
+  }
+
+  async function copyActiveRow() {
+    const entry = viewRows[Math.min(activeRow, viewRows.length - 1)];
+    if (!entry) return;
+    const text = tableToCsv(columns, [entry.row], copyDelimiter, { headers: true });
+    await copyText(text, 'grid.rowCopied');
+  }
+
+  async function copyTable() {
+    if (!viewRows.length) return;
+    const text = tableToCsv(columns, viewRows.map((entry) => entry.row), copyDelimiter, {
+      headers: true
+    });
+    await copyText(text, 'grid.tableCopied', { count: viewRows.length });
+  }
+
+  function beginResize(event: PointerEvent, col: number) {
+    if (mode !== null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement;
+    target.setPointerCapture(event.pointerId);
+    resizing = { col, startX: event.clientX, startWidth: widths[col] ?? 64 };
+  }
+
+  function moveResize(event: PointerEvent) {
+    if (!resizing) return;
+    event.preventDefault();
+    const name = columns[resizing.col]?.name;
+    if (!name) return;
+    const next = Math.round(
+      Math.min(800, Math.max(48, resizing.startWidth + event.clientX - resizing.startX))
+    );
+    if (widthOverrides[name] === next) return;
+    widthOverrides = { ...widthOverrides, [name]: next };
+  }
+
+  function endResize(event: PointerEvent) {
+    if (!resizing) return;
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    resizing = null;
+    onwidthschange?.({ ...widthOverrides });
+  }
+
+  function resetWidth(col: number) {
+    const name = columns[col]?.name;
+    if (!name) return;
+    const next = { ...widthOverrides };
+    delete next[name];
+    widthOverrides = next;
+    onwidthschange?.({ ...next });
+  }
+
+  function resizeKey(event: KeyboardEvent, col: number) {
+    if (mode !== null) return;
+    const name = columns[col]?.name;
+    if (!name) return;
+    if (event.key === 'Home' || event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault();
+      event.stopPropagation();
+      resetWidth(col);
+      return;
+    }
+    const step = event.shiftKey ? 32 : 8;
+    let next: number | null = null;
+    if (event.key === 'ArrowLeft') next = Math.max(48, widths[col] - step);
+    else if (event.key === 'ArrowRight') next = Math.min(800, widths[col] + step);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    widthOverrides = { ...widthOverrides, [name]: next };
+    onwidthschange?.({ ...widthOverrides });
+  }
+
+  function requestSort(col: number) {
+    if (mode !== null) return;
+    onsort?.(col);
   }
 
   function updateDraft(index: number, patch: Partial<DraftCell>) {
@@ -168,11 +315,11 @@
   }
 
   async function startEdit(row = activeRow) {
-    if (!editable || !edit || busy || !rows.length) return;
+    if (!editable || !edit || busy || !viewRows.length) return;
     const [target] = clampCell(row, activeCol);
     mode = 'edit';
     editingRow = target;
-    draft = rowDrafts(rows[target] ?? []);
+    draft = rowDrafts(viewRows[target]?.row ?? []);
     editError = '';
     expanded = null;
     activeRow = target;
@@ -182,7 +329,7 @@
   async function startInsert() {
     if (!editable || !edit || busy) return;
     mode = 'insert';
-    editingRow = rows.length;
+    editingRow = viewRows.length;
     draft = insertDrafts(tableColumns);
     editError = '';
     expanded = null;
@@ -201,7 +348,7 @@
     draft = [];
     editError = '';
     await tick();
-    if (rows.length) {
+    if (viewRows.length) {
       const [row, col] = clampCell(activeRow, activeCol);
       scroller?.querySelector<HTMLElement>(`[data-row="${row}"][data-col="${col}"]`)?.focus();
     }
@@ -211,8 +358,9 @@
     if (busy || !edit) return;
     editError = '';
     if (mode === 'edit') {
-      if (!onupdate || editingRow < 0 || !rows[editingRow]) return;
-      const changes = changedValues(edit, columns, rows[editingRow], draft);
+      const row = viewRows[editingRow]?.row;
+      if (!onupdate || editingRow < 0 || !row) return;
+      const changes = changedValues(edit, columns, row, draft);
       if (!changes.ok) {
         editError = changes.message;
         return;
@@ -221,7 +369,7 @@
         await cancelEdit();
         return;
       }
-      const keys = keysForRow(edit, columns, rows[editingRow]);
+      const keys = keysForRow(edit, columns, row);
       if (!keys) {
         editError = t('grid.keyMissing');
         return;
@@ -257,8 +405,8 @@
   }
 
   function openDelete() {
-    if (!edit || !editable || busy || mode !== null || !rows.length) return;
-    const row = rows[Math.min(activeRow, rows.length - 1)] ?? [];
+    if (!edit || !editable || busy || mode !== null || !viewRows.length) return;
+    const row = viewRows[Math.min(activeRow, viewRows.length - 1)]?.row ?? [];
     const keys = keysForRow(edit, columns, row);
     const summary = keySummary(edit, columns, row);
     if (!keys || !summary) {
@@ -283,11 +431,12 @@
     }
   }
 
-  async function onCellDblClick(event: MouseEvent, row: number) {
-    if (!editable || mode !== null) return;
+  async function onCellDblClick(event: MouseEvent, row: number, col: number) {
+    if (mode !== null) return;
     event.preventDefault();
     event.stopPropagation();
-    await startEdit(row);
+    if (editable) await startEdit(row);
+    else openDetail(row, col);
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -305,6 +454,12 @@
       void copyCell(row, col);
       return;
     }
+    if (event.key === 'Enter' && event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      openDetail(row, col);
+      return;
+    }
     if (event.key === 'F2' && editable && mode === null) {
       event.preventDefault();
       event.stopPropagation();
@@ -312,7 +467,7 @@
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
-      if (rows[row]?.[col]?.kind === 'json') {
+      if (viewRows[row]?.row[col]?.kind === 'json') {
         event.preventDefault();
         event.stopPropagation();
         toggleJson(row, col);
@@ -320,6 +475,10 @@
         event.preventDefault();
         event.stopPropagation();
         void startEdit(row);
+      } else if (event.key === 'Enter' && !editable && mode === null) {
+        event.preventDefault();
+        event.stopPropagation();
+        openDetail(row, col);
       }
       return;
     }
@@ -327,7 +486,7 @@
     let nextCol = col;
     switch (event.key) {
       case 'ArrowDown':
-        nextRow = Math.min(rows.length - 1, row + 1);
+        nextRow = Math.min(viewRows.length - 1, row + 1);
         break;
       case 'ArrowUp':
         nextRow = Math.max(0, row - 1);
@@ -339,7 +498,7 @@
         nextCol = Math.max(0, col - 1);
         break;
       case 'PageDown':
-        nextRow = Math.min(rows.length - 1, row + page);
+        nextRow = Math.min(viewRows.length - 1, row + page);
         break;
       case 'PageUp':
         nextRow = Math.max(0, row - page);
@@ -349,7 +508,7 @@
         nextCol = 0;
         break;
       case 'End':
-        if (mod) nextRow = rows.length - 1;
+        if (mod) nextRow = viewRows.length - 1;
         nextCol = columns.length - 1;
         break;
       default:
@@ -371,12 +530,12 @@
   async function onscroll(event: Event) {
     const el = event.currentTarget as HTMLDivElement;
     top = el.scrollTop;
-    if (!rows.length) return;
+    if (!viewRows.length) return;
     const newFirst = Math.max(0, Math.floor(top / ROW) - 10);
-    const newLast = Math.min(rows.length, newFirst + Math.ceil(height / ROW) + 20);
+    const newLast = Math.min(viewRows.length, newFirst + Math.ceil(height / ROW) + 20);
     if (activeRow < newFirst || activeRow >= newLast) {
       const hadFocus = el.contains(document.activeElement);
-      activeRow = Math.min(rows.length - 1, Math.max(newFirst, Math.floor((top + HEADER) / ROW)));
+      activeRow = Math.min(viewRows.length - 1, Math.max(newFirst, Math.floor((top + HEADER) / ROW)));
       activeCol = Math.min(activeCol, columns.length - 1);
       if (hadFocus) {
         await tick();
@@ -408,18 +567,18 @@
   {#if cell.kind === 'null'}
     <em class="text-muted">{t('grid.null')}</em>
   {:else if cell.kind === 'bool'}
-    <span class="font-mono text-[var(--code-value)]">{cell.value ? 'true' : 'false'}</span>
+    <span class="font-mono font-semibold text-[var(--code-value)]">{cell.value ? 'true' : 'false'}</span>
   {:else if cell.kind === 'number'}
     <span class="font-mono tabular-nums text-[var(--code-value)]">{cell.value}</span>
   {:else if cell.kind === 'date'}
-    <span class="font-mono text-[var(--code-value)]">{cellPreview(cell, 300)}</span>
+    <span class="font-mono text-[var(--code-value)]" title={cell.value}>{cellPreview(cell, 300)}</span>
   {:else if cell.kind === 'json'}
     <span class="flex items-center gap-1 font-mono text-[var(--code-value)]">
       <span aria-hidden="true">{isExpanded(row, col) ? '▾' : '▸'}</span>
       <span class="min-w-0 truncate">{cellPreview(cell, 300)}</span>
     </span>
   {:else if cell.kind === 'binary'}
-    <span class="font-mono">{cellPreview(cell, 48)}</span>
+    <span class="font-mono text-muted">{cellPreview(cell, 48)}</span>
   {:else}
     {cellPreview(cell, 300)}
   {/if}
@@ -444,13 +603,13 @@
           {busy ? t('grid.saving') : t('grid.saveRow')}
         </button>
       {:else}
-        <button type="button" class="btn ml-auto" disabled={busy || !rows.length} onclick={() => void startEdit()}>
+        <button type="button" class="btn ml-auto" disabled={busy || !viewRows.length} onclick={() => void startEdit()}>
           {t('grid.editRow')}
         </button>
         <button type="button" class="btn" disabled={busy} onclick={startInsert}>
           {t('grid.insertRow')}
         </button>
-        <button type="button" class="btn" disabled={busy || !rows.length || !activeKeys}
+        <button type="button" class="btn" disabled={busy || !viewRows.length || !activeKeys}
           onclick={openDelete}>
           {t('grid.deleteRow')}
         </button>
@@ -461,9 +620,40 @@
       {readOnlyReason}
     </p>
   {/if}
+
+  <div role="toolbar" aria-label={t('grid.tools')}
+    class="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-line bg-panel px-3 py-1.5">
+    <input type="search" class="field min-h-8 min-w-32 flex-1" placeholder={t('grid.filterPlaceholder')}
+      aria-label={t('grid.filterAria')} autocomplete="off" spellcheck="false"
+      disabled={mode !== null} bind:value={filter} />
+    <span role="status" class="shrink-0 whitespace-nowrap text-xs text-muted">
+      {t('grid.filterCount', { shown: viewRows.length, total: rows.length })}
+    </span>
+    <div class="w-28 shrink-0">
+      <Select label={t('grid.copyFormat')} value={copyFormat} options={copyOptions}
+        onchange={(value) => (copyFormat = value)} />
+    </div>
+    <button type="button" class="btn shrink-0" disabled={mode !== null || !viewRows.length}
+      title={t('grid.detailTitleHint')} onclick={() => openDetail()}>
+      {t('grid.detail')}
+    </button>
+    <button type="button" class="btn shrink-0" disabled={mode !== null || !viewRows.length}
+      title={t('grid.copyCellTitle')} onclick={() => void copyCell()}>
+      {t('grid.copyCell')}
+    </button>
+    <button type="button" class="btn shrink-0" disabled={mode !== null || !viewRows.length}
+      title={t('grid.copyRowTitle')} onclick={() => void copyActiveRow()}>
+      {t('grid.copyRow')}
+    </button>
+    <button type="button" class="btn shrink-0" disabled={mode !== null || !viewRows.length}
+      title={t('grid.copyTableTitle')} onclick={() => void copyTable()}>
+      {t('grid.copyTable')}
+    </button>
+  </div>
+
   <div bind:this={scroller} class="min-h-0 flex-1 overflow-auto" bind:clientHeight={height} onscroll={onscroll}>
     <table role="grid" aria-label={t('grid.aria')}
-      aria-rowcount={rows.length + 1 + (mode === 'insert' ? 1 : 0)} aria-colcount={columns.length}
+      aria-rowcount={viewRows.length + 1 + (mode === 'insert' ? 1 : 0)} aria-colcount={columns.length}
       class="table-fixed border-separate border-spacing-0 text-left select-text" style="width: {tableWidth}px"
       onkeydown={onkeydown} onfocusin={onfocusin}>
       <colgroup>{#each widths as width, i (i)}<col style="width: {width}px" />{/each}</colgroup>
@@ -472,9 +662,37 @@
           {#each columns as column, i (i)}
             <th role="columnheader" aria-colindex={i + 1} scope="col"
               data-type={column.typeName}
-              class="h-[26px] truncate border-r border-b border-line px-2 py-1 {column.kind === 'number' ? 'text-right' : ''}"
+              aria-sort={sort?.column === i ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+              class="relative h-8 border-r border-b border-line p-0 {column.kind === 'number' ? 'text-right' : ''}"
               title={`${column.name} · ${column.typeName}`}>
-              {column.name}<span class="ml-1 text-[10px] font-normal text-muted">{column.typeName}</span>
+              <button type="button" disabled={mode !== null}
+                class="flex h-8 w-full min-w-0 items-center gap-1 px-2 py-1 text-left {column.kind === 'number' ? 'justify-end' : ''}"
+                aria-label={`${t('grid.sortBy', { column: column.name })}${column.typeName ? ` ${column.typeName}` : ''}`}
+                title={t('grid.sortHint', { column: column.name })}
+                onclick={() => requestSort(i)}>
+                <span class="min-w-0 truncate">{column.name}</span>
+                <span class="text-[10px] font-normal text-muted">{column.typeName}</span>
+                {#if sort?.column === i}
+                  <span class="ml-auto shrink-0 text-[10px]" aria-hidden="true">{sort.direction === 'asc' ? '▲' : '▼'}</span>
+                {/if}
+              </button>
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+              <div role="separator" aria-orientation="vertical"
+                aria-label={t('grid.resizeColumn', { column: column.name })}
+                aria-valuemin={48} aria-valuemax={800} aria-valuenow={Math.round(widths[i])}
+                tabindex={mode === null ? 0 : -1}
+                class="absolute -right-3 top-0 z-20 h-full w-6 cursor-col-resize touch-none"
+                title={t('grid.resizeColumnHint')}
+                onpointerdown={(event) => beginResize(event, i)}
+                onpointermove={moveResize}
+                onpointerup={endResize}
+                onpointercancel={endResize}
+                ondblclick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  resetWidth(i);
+                }}
+                onkeydown={(event) => resizeKey(event, i)}></div>
             </th>
           {/each}
         </tr>
@@ -483,16 +701,16 @@
         {#if first > 0}
           <tr aria-hidden="true" style="height: {first * ROW}px"><td colspan={columns.length} class="border-0 p-0"></td></tr>
         {/if}
-        {#each rows.slice(first, last) as row, r (first + r)}
+        {#each viewRows.slice(first, last) as entry, r (entry.index)}
           <tr aria-rowindex={first + r + 2} style="height: {ROW}px" class="hover:bg-panel">
-            {#each row as cell, i (i)}
+            {#each entry.row as cell, i (i)}
               <td role="gridcell" aria-colindex={i + 1} data-row={first + r} data-col={i}
                 data-kind={cell.kind}
                 tabindex={mode === null && first + r === activeRow && i === activeCol ? 0 : -1}
                 aria-expanded={cell.kind === 'json' && !(mode === 'edit' && editingRow === first + r) ? isExpanded(first + r, i) : undefined}
                 aria-controls={cell.kind === 'json' && isExpanded(first + r, i) ? 'json-cell-panel' : undefined}
                 onclick={(event) => onCellClick(event, first + r, i, cell)}
-                ondblclick={(event) => void onCellDblClick(event, first + r)}
+                ondblclick={(event) => void onCellDblClick(event, first + r, i)}
                 class="grid-cell h-[26px] max-w-0 truncate border-r border-b border-line px-2 {cell.kind === 'number' ? 'text-right' : ''}"
                 title={mode === 'edit' && editingRow === first + r ? undefined : cellTitle(cell).slice(0, 1000)}>
                 {#if mode === 'edit' && editingRow === first + r}
@@ -503,17 +721,23 @@
               </td>
             {/each}
           </tr>
+        {:else}
+          <tr>
+            <td colspan={columns.length} class="border-b border-line px-3 py-2 text-xs text-muted">
+              {t('grid.noMatches')}
+            </td>
+          </tr>
         {/each}
-        {#if last < rows.length}
-          <tr aria-hidden="true" style="height: {(rows.length - last) * ROW}px"><td colspan={columns.length} class="border-0 p-0"></td></tr>
+        {#if last < viewRows.length}
+          <tr aria-hidden="true" style="height: {(viewRows.length - last) * ROW}px"><td colspan={columns.length} class="border-0 p-0"></td></tr>
         {/if}
         {#if mode === 'insert'}
-          <tr aria-rowindex={rows.length + 2} style="height: {ROW}px" class="bg-panel">
+          <tr aria-rowindex={viewRows.length + 2} style="height: {ROW}px" class="bg-panel">
             {#each columns as column, i (i)}
-              <td role="gridcell" aria-colindex={i + 1} data-row={rows.length} data-col={i}
+              <td role="gridcell" aria-colindex={i + 1} data-row={viewRows.length} data-col={i}
                 data-insert="true" tabindex="-1"
                 class="grid-cell h-[26px] max-w-0 border-r border-b border-line p-0">
-                {@render editorCell(rows.length, i)}
+                {@render editorCell(viewRows.length, i)}
               </td>
             {/each}
           </tr>
@@ -532,12 +756,17 @@
         {#if expandedJson.ok}
           <JsonTree name={expandedColumn.name} value={expandedJson.value} open={true} />
         {:else}
-          <pre class="whitespace-pre-wrap break-all select-text">{expandedJson.raw}</pre>
+          <pre class="whitespace-pre-wrap select-text">{expandedJson.raw}</pre>
         {/if}
       </div>
     </section>
   {/if}
 </div>
+
+{#if detail}
+  <CellDetailDialog column={detail.column} cell={detail.cell} rowNumber={detail.rowNumber}
+    onclose={() => (detail = null)} />
+{/if}
 
 {#if pendingDelete && edit}
   <ConfirmDeleteDialog title={t('grid.deleteTitle')}

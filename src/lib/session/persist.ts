@@ -12,6 +12,7 @@ export interface TabSnapshot {
   page: number;
   executed: string;
   resultIndex: number;
+  columnWidths?: Record<string, number>;
 }
 
 export interface SessionSnapshot {
@@ -34,11 +35,25 @@ function nonNegativeInteger(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
+function sanitizeColumnWidths(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const widths: Record<string, number> = {};
+  let count = 0;
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 200) break;
+    if (!name.trim() || name.length > 160) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    widths[name] = Math.round(Math.min(800, Math.max(48, value)));
+    count += 1;
+  }
+  return count ? widths : undefined;
+}
+
 function sanitizeTab(raw: unknown): TabSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
   const source = raw as Record<string, unknown>;
   if (typeof source.profileId !== 'string' || !source.profileId.trim()) return null;
-  return {
+  const tab: TabSnapshot = {
     profileId: source.profileId,
     title: typeof source.title === 'string' ? source.title.trim().slice(0, 120) : '',
     text: typeof source.text === 'string' ? source.text : '',
@@ -46,6 +61,9 @@ function sanitizeTab(raw: unknown): TabSnapshot | null {
     executed: typeof source.executed === 'string' ? source.executed : '',
     resultIndex: nonNegativeInteger(source.resultIndex)
   };
+  const columnWidths = sanitizeColumnWidths(source.columnWidths);
+  if (columnWidths) tab.columnWidths = columnWidths;
+  return tab;
 }
 
 export function sanitizeSessionSnapshot(

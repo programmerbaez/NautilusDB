@@ -11,9 +11,12 @@
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
   import Select from '$lib/components/ui/Select.svelte';
   import ExportMenu from '$lib/components/ui/ExportMenu.svelte';
+  import ExportOptionsDialog from './ExportOptionsDialog.svelte';
   import Spinner from '$lib/components/ui/Spinner.svelte';
   import { errorMessage, t } from '$lib/i18n';
   import { resultToJson } from '$lib/results/export';
+  import { orderByQuery } from '$lib/sql/order';
+  import type { ResultExportFormat, ResultExportOptions } from '$lib/transfer/result-export';
   import { filterHistory, type HistoryRange } from '$lib/history/history';
   import ConfirmDeleteDialog from '$lib/components/ui/ConfirmDeleteDialog.svelte';
   import TextEditDialog from '$lib/components/ui/TextEditDialog.svelte';
@@ -68,6 +71,13 @@
   let exporting = $state(false);
   let exportingData = $state(false);
   let exportingHistory = $state(false);
+  let exportDialog = $state<{
+    format: ResultExportFormat;
+    initialTable: string;
+    initialSchema: string | null;
+  } | null>(null);
+  let sortState = $state<{ column: number; direction: 'asc' | 'desc' } | null>(null);
+  let rowFilter = $state('');
   let pendingRun = $state<{ query: string; kind: DestructiveKind } | null>(null);
   let pendingRedisWrite = $state<{ query: string; command: string } | null>(null);
   let mongoDialog = $state<
@@ -332,6 +342,8 @@
 
   function runQueryText(query: string) {
     toasts.dismissKind('error');
+    sortState = null;
+    rowFilter = '';
     if (tab.profile.engine === 'redis') {
       const blocked = redisBlockingCommand(query);
       if (blocked) {
@@ -465,38 +477,57 @@
     ];
   });
 
-  async function exportData(format: ExportFormat) {
+  function openExportOptions(format: ExportFormat) {
     const result = activeResult;
     if (!result || exportingData || format === 'sql-dump') return;
+    const target = result.type === 'table' ? resultTarget(tab) : { schema: null, name: 'documentos' };
+    exportDialog = {
+      format: format === 'sql' ? 'sql' : format === 'csv' ? 'csv' : 'json',
+      initialTable: target.name,
+      initialSchema: target.schema
+    };
+  }
+
+  async function exportData(options: ResultExportOptions) {
+    const result = activeResult;
+    if (!result || exportingData) return;
     exportingData = true;
     toasts.dismissKind('error');
     try {
+      const target = resultTarget(tab);
+      const format = options.format;
       let contents: string;
       let base: string;
       if (result.type === 'table') {
         if (format === 'sql') {
-          const target = resultTarget(tab);
+          const tableName = options.table.trim() || target.name;
           contents = tableToSqlInserts(
             result.columns,
             result.rows,
-            target.name,
-            sqlDialect(tab.profile.engine),
-            target.schema
+            tableName,
+            options.dialect,
+            options.schema
           );
-          base = target.name;
+          base = tableName;
         } else {
           contents =
             format === 'csv'
-              ? tableToCsv(result.columns, result.rows)
-              : tableToJson(result.columns, result.rows);
-          base = resultTarget(tab).name;
+              ? tableToCsv(result.columns, result.rows, options.delimiter, {
+                  headers: options.headers,
+                  nullText: options.nullText
+                })
+              : tableToJson(result.columns, result.rows, options.pretty);
+          base = target.name;
         }
       } else {
-        if (format === 'sql') return;
+        if (format === 'sql') throw new Error(t('workspace.exportOptionsFormat', { format: 'SQL' }));
         contents =
           format === 'csv'
-            ? documentsToCsv(result.documents)
-            : documentsToJson(result.documents);
+            ? documentsToCsv(result.documents, options.delimiter, {
+                headers: options.headers,
+                nullText: options.nullText
+              })
+            : documentsToJson(result.documents, options.pretty);
         base = 'documentos';
       }
       const extension = format === 'sql' ? 'sql' : format;
@@ -510,9 +541,30 @@
       if (path) toasts.success('transfer.exported', { path });
     } catch (error) {
       toasts.errorText(errorMessage(error));
+      throw error;
     } finally {
       exportingData = false;
     }
+  }
+
+  async function sortColumn(column: number) {
+    if (!tableResult || tab.busy) return;
+    const current = sortState;
+    sortState =
+      !current || current.column !== column
+        ? { column, direction: 'asc' }
+        : current.direction === 'asc'
+          ? { column, direction: 'desc' }
+          : null;
+    if (!isSqlEngine(tab.profile.engine)) return;
+    const targetColumn = tableResult.columns[column];
+    const base = tab.lastExecuted;
+    if (!targetColumn || !base.trim()) return;
+    const ordered = sortState
+      ? orderByQuery(base, targetColumn.name, sortState.direction, sqlDialect(tab.profile.engine))
+      : base;
+    if (!ordered || ordered === tab.appliedQuery) return;
+    await tab.run(ordered, 0, false, true);
   }
 
   function drag(event: PointerEvent) {
@@ -599,7 +651,7 @@
       </button>
       <ExportMenu items={exportItems} disabled={tab.busy || exportingData || !activeResult}
         label={exportingData ? t('workspace.exporting') : t('workspace.exportData')}
-        title={t('workspace.exportDataTitle')} onselect={(format) => void exportData(format)} />
+        title={t('workspace.exportDataTitle')} onselect={openExportOptions} />
       {#if !isMulti}
         <span class="whitespace-nowrap">{t('workspace.page', { page: tab.page + 1 })}</span>
       {/if}
@@ -694,6 +746,10 @@
                 <DataGrid columns={tableResult.columns} rows={tableResult.rows}
                   edit={tableResult.edit ?? null} editable={tableEditable}
                   readOnlyReason={tableReadOnlyReason}
+                  bind:sort={sortState} bind:filter={rowFilter}
+                  columnWidths={tab.columnWidths}
+                  onsort={(column) => void sortColumn(column)}
+                  onwidthschange={(widths) => (tab.columnWidths = widths)}
                   onupdate={updateRow} oninsert={insertRow} ondelete={deleteRow} />
               {/key}
             </div>
@@ -780,6 +836,17 @@
     {/if}
   </div>
 </section>
+
+{#if exportDialog}
+  <ExportOptionsDialog
+    format={exportDialog.format}
+    kind={tableResult ? 'table' : 'documents'}
+    initialTable={exportDialog.initialTable}
+    initialSchema={exportDialog.initialSchema}
+    engine={tab.profile.engine}
+    onconfirm={exportData}
+    onclose={() => (exportDialog = null)} />
+{/if}
 
 {#if pendingRun}
   <DestructiveConfirmDialog query={pendingRun.query} kind={pendingRun.kind}
