@@ -7,7 +7,7 @@ async function openCollection(page: Page) {
     'aria-current',
     'true'
   );
-  await page.getByRole('treeitem', { name: 'shop.pedidos', exact: true }).click();
+  await page.getByRole('treeitem', { name: 'pedidos', exact: true }).click();
   await expect(page.getByRole('toolbar', { name: 'Edición de filas' })).toContainText(
     'Colección shop.pedidos'
   );

@@ -18,6 +18,7 @@
   import ConnectionDialog from './ConnectionDialog.svelte';
   import ExportDataDialog from './ExportDataDialog.svelte';
   import ImportDataDialog from './ImportDataDialog.svelte';
+  import ObjectDetailDialog from './ObjectDetailDialog.svelte';
   import ProfileImportDialog from './ProfileImportDialog.svelte';
   import SshTrustDialog from './SshTrustDialog.svelte';
   import EmptyState from '$lib/components/ui/EmptyState.svelte';
@@ -35,9 +36,12 @@
     navigationState
   } from '$lib/stores/navigation.svelte';
   import * as bridge from '$lib/services/tauri-bridge';
+  import { writeClipboard } from '$lib/utils/clipboard';
   import type {
     ConnectionProfile,
     DbObject,
+    ObjectColumn,
+    ObjectDetail,
     ProfileColor,
     ProfileImportPreview,
     ProfileImportResult
@@ -49,6 +53,22 @@
     hasMore: boolean;
     search: string;
     loading: boolean;
+  }
+
+  type CategoryKind = 'tables' | 'views' | 'collections' | 'keys';
+
+  interface TreeCategoryNode {
+    category: CategoryKind;
+    objects: DbObject[];
+  }
+
+  interface TreeSchemaNode {
+    schema: string;
+    categories: TreeCategoryNode[];
+    total: number;
+    loaded: boolean;
+    loading: boolean;
+    error: string;
   }
 
   let profiles = $state<ConnectionProfile[]>([]);
@@ -66,7 +86,22 @@
   let filter = $state('');
   let pending = $state<{ path: string; id: string; name: string } | null>(null);
   let activeObject = $state<{ id: string; object: DbObject } | null>(null);
-  let collapsed = $state<Record<string, boolean>>({});
+  let treeSchemas = $state<Record<string, string[]>>({});
+  let schemaObjects = $state<Record<string, Record<string, DbObject[]>>>({});
+  let schemaLoaded = $state<Record<string, Record<string, boolean>>>({});
+  let schemaLoading = $state<Record<string, Record<string, boolean>>>({});
+  let schemaErrors = $state<Record<string, Record<string, string>>>({});
+  let expandedNodes = $state<Record<string, boolean>>({});
+  let objectDetails = $state<Record<string, ObjectDetail>>({});
+  let detailLoading = $state<Record<string, boolean>>({});
+  let detailErrors = $state<Record<string, string>>({});
+  let detailDialog = $state<{ profile: ConnectionProfile; object: DbObject } | null>(null);
+  let objectMenu = $state<{ profile: ConnectionProfile; object: DbObject; x: number; y: number } | null>(
+    null
+  );
+  let objectMenuTrigger: HTMLElement | null = null;
+  const filterLoadedFor: Record<string, string> = {};
+  const filterTokens: Record<string, number> = {};
   let importData = $state<{
     profile: ConnectionProfile;
     path: string | null;
@@ -148,8 +183,39 @@
     );
   }
 
+  function clearTree(id: string) {
+    const withoutProfile = <T>(record: Record<string, T>) => {
+      if (!(id in record)) return record;
+      const next = { ...record };
+      delete next[id];
+      return next;
+    };
+    const prefix = `${id}\u0000`;
+    const withoutNodes = <T>(record: Record<string, T>) =>
+      Object.fromEntries(
+        Object.entries(record).filter(([key]) => !key.startsWith(prefix))
+      ) as Record<string, T>;
+    treeSchemas = withoutProfile(treeSchemas);
+    schemaObjects = withoutProfile(schemaObjects);
+    schemaLoaded = withoutProfile(schemaLoaded);
+    schemaLoading = withoutProfile(schemaLoading);
+    schemaErrors = withoutProfile(schemaErrors);
+    expandedNodes = withoutNodes(expandedNodes);
+    objectDetails = withoutNodes(objectDetails);
+    detailLoading = withoutNodes(detailLoading);
+    detailErrors = withoutNodes(detailErrors);
+    filterLoadedFor[id] = '';
+    filterTokens[id] = (filterTokens[id] ?? 0) + 1;
+    if (detailDialog?.profile.id === id) detailDialog = null;
+    if (objectMenu?.profile.id === id) {
+      objectMenu = null;
+      objectMenuTrigger = null;
+    }
+  }
+
   function clearConnectionState(id: string) {
     delete objects[id];
+    clearTree(id);
     schemaCatalog.clear(id);
     navigationState.reset(id);
     clearRedis(id);
@@ -256,11 +322,30 @@
     const connected = profiles.filter((p) => p.engine === 'redis' && objects[p.id]);
     for (const p of connected) {
       const revision = redisState.revision(p.id);
+      const activeSchema = `db${redisState.database(p.id, initialDb(p))}`;
+      if ((treeSchemas[p.id] ?? []).length !== 1 || treeSchemas[p.id]?.[0] !== activeSchema) {
+        treeSchemas = { ...treeSchemas, [p.id]: [activeSchema] };
+        expandedNodes = { ...expandedNodes, [schemaKey(p.id, activeSchema)]: true };
+      }
       const signature = `${term}\u0000${revision}`;
       if (redisSignatures[p.id] === signature) continue;
       redisSignatures[p.id] = signature;
       const current = redisCatalogs[p.id];
       scheduleRedis(p, term, current && current.search !== term ? 200 : 0);
+    }
+  });
+
+  $effect(() => {
+    const term = filter.trim();
+    for (const p of profiles) {
+      if (p.engine === 'redis' || !objects[p.id] || !(p.id in treeSchemas)) continue;
+      if (!term) {
+        if (filterLoadedFor[p.id]) filterLoadedFor[p.id] = '';
+        continue;
+      }
+      if (filterLoadedFor[p.id] === term) continue;
+      filterLoadedFor[p.id] = term;
+      void loadAllObjectsForFilter(p);
     }
   });
 
@@ -276,6 +361,163 @@
     return p.database.trim() ? [p.database] : [...new Set(list.map((o) => o.schema).filter(Boolean))];
   }
 
+  const schemaKey = (id: string, schema: string) => `${id}\u0000s\u0000${schema}`;
+  const categoryKey = (id: string, schema: string, category: CategoryKind) =>
+    `${id}\u0000c\u0000${schema}\u0000${category}`;
+  const objectKey = (id: string, schema: string, name: string) =>
+    `${id}\u0000o\u0000${schema}\u0000${name}`;
+
+  function categoriesFor(engine: string): CategoryKind[] {
+    if (engine === 'mongodb') return ['collections'];
+    if (engine === 'redis') return ['keys'];
+    return ['tables', 'views'];
+  }
+
+  function categoryForKind(kind: string): CategoryKind | null {
+    if (kind === 'table') return 'tables';
+    if (kind === 'view') return 'views';
+    if (kind === 'collection') return 'collections';
+    if (kind === 'key') return 'keys';
+    return null;
+  }
+
+  function redisSchema(p: ConnectionProfile) {
+    return `db${redisState.database(p.id, initialDb(p))}`;
+  }
+
+  function schemaObjectList(p: ConnectionProfile, schema: string): DbObject[] {
+    if (p.engine === 'redis') {
+      if (schema !== redisSchema(p)) return [];
+      return (redisCatalogs[p.id]?.keys ?? []).map((name) => ({
+        schema,
+        name,
+        kind: 'key' as const
+      }));
+    }
+    return (schemaObjects[p.id]?.[schema] ?? []).filter((object) => object.kind !== 'notice');
+  }
+
+  function preferredSchemaFor(p: ConnectionProfile, schemas: string[]): string {
+    if (isDatabaseSwitchable(p.engine)) {
+      const active = navigationState.schema(p.id);
+      if (active && schemas.includes(active)) return active;
+      if (schemas.includes('public')) return 'public';
+    }
+    return schemas[0] ?? '';
+  }
+
+  async function loadSchemaObjects(p: ConnectionProfile, schema: string) {
+    if (!schema || p.engine === 'redis') return;
+    if (schemaLoaded[p.id]?.[schema] || schemaLoading[p.id]?.[schema]) return;
+    schemaLoading = {
+      ...schemaLoading,
+      [p.id]: { ...(schemaLoading[p.id] ?? {}), [schema]: true }
+    };
+    schemaErrors = {
+      ...schemaErrors,
+      [p.id]: { ...(schemaErrors[p.id] ?? {}), [schema]: '' }
+    };
+    try {
+      const list = (await bridge.listObjects(p.id, schema)).filter(
+        (object) => object.kind !== 'notice'
+      );
+      schemaObjects = {
+        ...schemaObjects,
+        [p.id]: { ...(schemaObjects[p.id] ?? {}), [schema]: list }
+      };
+      schemaLoaded = {
+        ...schemaLoaded,
+        [p.id]: { ...(schemaLoaded[p.id] ?? {}), [schema]: true }
+      };
+      const existing = objects[p.id] ?? [];
+      const schemaIndex = existing.findIndex((object) => object.schema === schema);
+      const other = existing.filter((object) => object.schema !== schema);
+      const merged =
+        schemaIndex >= 0
+          ? [...other.slice(0, schemaIndex), ...list, ...other.slice(schemaIndex)]
+          : [...other, ...list];
+      objects = { ...objects, [p.id]: merged };
+      if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, objects[p.id] ?? []);
+    } catch (e) {
+      schemaErrors = {
+        ...schemaErrors,
+        [p.id]: {
+          ...(schemaErrors[p.id] ?? {}),
+          [schema]: errorMessage(e) || t('sidebar.metadataError')
+        }
+      };
+    } finally {
+      schemaLoading = {
+        ...schemaLoading,
+        [p.id]: { ...(schemaLoading[p.id] ?? {}), [schema]: false }
+      };
+    }
+  }
+
+  async function loadAllObjectsForFilter(p: ConnectionProfile) {
+    const token = (filterTokens[p.id] ?? 0) + 1;
+    filterTokens[p.id] = token;
+    try {
+      const list = (await bridge.listObjects(p.id, null)).filter(
+        (object) => object.kind !== 'notice'
+      );
+      if (filterTokens[p.id] !== token) return;
+      const grouped: Record<string, DbObject[]> = {};
+      for (const object of list) (grouped[object.schema] ??= []).push(object);
+      const schemas = [...(treeSchemas[p.id] ?? [])];
+      for (const schema of Object.keys(grouped).sort()) {
+        if (!schemas.includes(schema)) schemas.push(schema);
+      }
+      const loaded: Record<string, boolean> = {};
+      for (const schema of new Set([...schemas, ...Object.keys(grouped)])) loaded[schema] = true;
+      schemaObjects = { ...schemaObjects, [p.id]: grouped };
+      schemaLoaded = { ...schemaLoaded, [p.id]: loaded };
+      schemaErrors = { ...schemaErrors, [p.id]: {} };
+      treeSchemas = { ...treeSchemas, [p.id]: schemas };
+      const ordered = schemas.flatMap((schema) => grouped[schema] ?? []);
+      objects = { ...objects, [p.id]: ordered };
+      if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, ordered);
+    } catch (e) {
+      if (filterTokens[p.id] !== token) return;
+      filterLoadedFor[p.id] = '';
+      toasts.errorText(errorMessage(e) || t('sidebar.metadataError'));
+    }
+  }
+
+  async function initTree(p: ConnectionProfile, list: DbObject[]) {
+    clearTree(p.id);
+    if (p.engine === 'redis') {
+      const active = redisSchema(p);
+      let schemas: string[] = [];
+      try {
+        schemas = await bridge.listSchemas(p.id);
+      } catch {
+        /* respaldo con la base activa */
+      }
+      if (!schemas.includes(active)) schemas = [active, ...schemas.filter((item) => item !== active)];
+      treeSchemas = { ...treeSchemas, [p.id]: schemas };
+      expandedNodes = { ...expandedNodes, [schemaKey(p.id, active)]: true };
+      delete redisSignatures[p.id];
+      return;
+    }
+    let schemas: string[] = [];
+    try {
+      schemas = await bridge.listSchemas(p.id);
+    } catch {
+      /* respaldo con los esquemas de los objetos */
+    }
+    if (!schemas.length) {
+      schemas = [...new Set(list.map((object) => object.schema).filter(Boolean))].sort();
+    }
+    const preferred = preferredSchemaFor(p, schemas);
+    if (preferred) schemas = [preferred, ...schemas.filter((schema) => schema !== preferred)];
+    treeSchemas = { ...treeSchemas, [p.id]: schemas };
+    if (!preferred) return;
+    if (isDatabaseSwitchable(p.engine)) navigationState.setSchema(p.id, preferred);
+    expandedNodes = { ...expandedNodes, [schemaKey(p.id, preferred)]: true };
+    await loadSchemaObjects(p, preferred);
+  }
+
   async function attach(p: ConnectionProfile, list: DbObject[]) {
     objects[p.id] = list;
     if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
@@ -286,6 +528,7 @@
     }
     if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
     else schemaCatalog.clear(p.id);
+    await initTree(p, list);
   }
 
   async function connectWithTrust(
@@ -342,6 +585,7 @@
     if (isDatabaseSwitchable(p.engine)) navigationState.setObjects(p, list);
     if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
     else schemaCatalog.clear(p.id);
+    await initTree(p, list);
   }
 
   async function changeDatabase(p: ConnectionProfile, database: string) {
@@ -353,6 +597,7 @@
       if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
       else schemaCatalog.clear(p.id);
       if (activeObject?.id === p.id) activeObject = null;
+      await initTree(p, list);
       toasts.success('sidebar.databaseChanged', { database });
     });
   }
@@ -472,7 +717,15 @@
     if (restoreFocus && trigger) queueMicrotask(() => trigger.focus());
   }
 
+  function closeObjectMenu(restoreFocus = false) {
+    const trigger = objectMenuTrigger;
+    objectMenu = null;
+    objectMenuTrigger = null;
+    if (restoreFocus && trigger) queueMicrotask(() => trigger.focus());
+  }
+
   async function openMenu(profile: ConnectionProfile, x: number, y: number, trigger: HTMLElement | null) {
+    closeObjectMenu(false);
     menuTrigger = trigger;
     const left = Math.max(4, Math.min(x, window.innerWidth - 188));
     const top = Math.max(4, Math.min(y, window.innerHeight - 48));
@@ -502,14 +755,25 @@
   }
 
   function onWindowPointerDown(event: PointerEvent) {
-    if (!menu) return;
     const target = event.target as Element | null;
-    if (target?.closest('[data-profile-menu]') || target?.closest('[data-menu-trigger]')) return;
-    closeMenu(false);
+    if (menu) {
+      if (!target?.closest('[data-profile-menu]') && !target?.closest('[data-menu-trigger]')) {
+        closeMenu(false);
+      }
+    }
+    if (objectMenu) {
+      if (!target?.closest('[data-object-menu]') && !target?.closest('[data-object-actions]')) {
+        closeObjectMenu(false);
+      }
+    }
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (menu && event.key === 'Escape') {
+    if (event.key !== 'Escape') return;
+    if (objectMenu) {
+      event.preventDefault();
+      closeObjectMenu(true);
+    } else if (menu) {
       event.preventDefault();
       closeMenu(true);
     }
@@ -599,40 +863,152 @@
     });
   }
 
-  const objectLabel = (o: DbObject) =>
-    o.kind === 'key'
-      ? o.name
-      : `${['main', 'public'].includes(o.schema) ? '' : `${o.schema}.`}${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
-
   const leafLabel = (o: DbObject) =>
     `${o.name}${o.kind === 'view' ? t('sidebar.viewSuffix') : ''}`;
 
-  const visible = (list: DbObject[]) =>
-    list.filter((o) => `${o.schema}.${o.name}`.toLowerCase().includes(filter.trim().toLowerCase()));
-  const visibleTree = (list: DbObject[]) => visible(list).filter((o) => o.kind !== 'notice');
+  function detailMatchesTerm(detail: ObjectDetail, term: string) {
+    return (
+      detail.columns.some(
+        (column) =>
+          column.name.toLowerCase().includes(term) || column.typeName.toLowerCase().includes(term)
+      ) ||
+      detail.indexes.some(
+        (index) =>
+          index.name.toLowerCase().includes(term) ||
+          index.columns.some((column) => column.toLowerCase().includes(term))
+      )
+    );
+  }
 
-  const hierarchical = (engine: string) => engine === 'postgresql';
+  function objectMatchesTerm(p: ConnectionProfile, object: DbObject, term: string) {
+    const haystacks = [object.name, `${object.schema}.${object.name}`, object.kind, leafLabel(object)];
+    const detail = objectDetails[objectKey(p.id, object.schema, object.name)];
+    if (detail && detailMatchesTerm(detail, term)) return true;
+    return haystacks.some((value) => value.toLowerCase().includes(term));
+  }
 
-  function schemaGroups(list: DbObject[]) {
-    const groups: { schema: string; objects: DbObject[] }[] = [];
-    for (const object of visibleTree(list)) {
-      let group = groups.find((item) => item.schema === object.schema);
-      if (!group) {
-        group = { schema: object.schema, objects: [] };
-        groups.push(group);
+  function treeGroups(p: ConnectionProfile): TreeSchemaNode[] {
+    const term = filter.trim().toLowerCase();
+    const schemas = p.engine === 'redis' ? [redisSchema(p)] : (treeSchemas[p.id] ?? []);
+    const categories = categoriesFor(p.engine);
+    const groups: TreeSchemaNode[] = [];
+    for (const schema of schemas) {
+      const schemaMatch = term !== '' && schema.toLowerCase().includes(term);
+      const loaded =
+        p.engine === 'redis' ? !!redisCatalogs[p.id] : !!schemaLoaded[p.id]?.[schema];
+      const loading =
+        p.engine === 'redis' ? !!redisCatalogs[p.id]?.loading : !!schemaLoading[p.id]?.[schema];
+      const error = schemaErrors[p.id]?.[schema] ?? '';
+      const all = schemaObjectList(p, schema);
+      const visibleCategories: TreeCategoryNode[] = [];
+      for (const category of categories) {
+        const categoryObjects = all.filter((object) => categoryForKind(object.kind) === category);
+        const categoryMatch =
+          term !== '' && t(`sidebar.category.${category}`).toLowerCase().includes(term);
+        let objects = categoryObjects;
+        if (term && !schemaMatch && !categoryMatch) {
+          objects = categoryObjects.filter((object) => objectMatchesTerm(p, object, term));
+        }
+        if (!objects.length) continue;
+        visibleCategories.push({ category, objects });
       }
-      group.objects.push(object);
+      const fallbackCount =
+        p.engine === 'redis'
+          ? all.length
+          : (objects[p.id] ?? []).filter(
+              (object) => object.schema === schema && object.kind !== 'notice'
+            ).length;
+      const total = term
+        ? visibleCategories.reduce((count, category) => count + category.objects.length, 0)
+        : loaded
+          ? all.length
+          : fallbackCount;
+      if (term && !schemaMatch && !visibleCategories.length && p.engine !== 'redis') continue;
+      groups.push({
+        schema,
+        categories: visibleCategories,
+        total,
+        loaded: loaded || p.engine === 'redis',
+        loading,
+        error
+      });
     }
     return groups;
   }
 
-  const schemaKey = (id: string, schema: string) => `${id}\u0000${schema}`;
-  const isCollapsed = (id: string, schema: string) => !!collapsed[schemaKey(id, schema)];
-
-  function toggleSchema(p: ConnectionProfile, schema: string) {
-    navigationState.setSchema(p.id, schema);
+  function isSchemaExpanded(p: ConnectionProfile, schema: string) {
+    if (filter.trim()) return true;
     const key = schemaKey(p.id, schema);
-    collapsed = { ...collapsed, [key]: !collapsed[key] };
+    if (key in expandedNodes) return !!expandedNodes[key];
+    return (treeSchemas[p.id]?.length ?? 0) <= 1;
+  }
+
+  function isCategoryExpanded(p: ConnectionProfile, schema: string, category: CategoryKind) {
+    if (filter.trim()) return true;
+    const key = categoryKey(p.id, schema, category);
+    if (key in expandedNodes) return !!expandedNodes[key];
+    return true;
+  }
+
+  function isObjectExpanded(p: ConnectionProfile, object: DbObject) {
+    const key = objectKey(p.id, object.schema, object.name);
+    if (key in expandedNodes) return !!expandedNodes[key];
+    const term = filter.trim().toLowerCase();
+    if (term) {
+      const detail = objectDetails[key];
+      if (detail && detailMatchesTerm(detail, term)) return true;
+    }
+    return false;
+  }
+
+  function setExpanded(key: string, value: boolean) {
+    expandedNodes = { ...expandedNodes, [key]: value };
+  }
+
+  function expandSchemaNode(p: ConnectionProfile, schema: string) {
+    if (isDatabaseSwitchable(p.engine)) navigationState.setSchema(p.id, schema);
+    setExpanded(schemaKey(p.id, schema), true);
+    if (p.engine !== 'redis') void loadSchemaObjects(p, schema);
+  }
+
+  function toggleSchemaNode(p: ConnectionProfile, schema: string) {
+    if (isDatabaseSwitchable(p.engine)) navigationState.setSchema(p.id, schema);
+    if (isSchemaExpanded(p, schema)) setExpanded(schemaKey(p.id, schema), false);
+    else expandSchemaNode(p, schema);
+  }
+
+  function toggleCategoryNode(p: ConnectionProfile, schema: string, category: CategoryKind) {
+    const key = categoryKey(p.id, schema, category);
+    setExpanded(key, !isCategoryExpanded(p, schema, category));
+  }
+
+  async function loadObjectDetail(p: ConnectionProfile, object: DbObject, force = false) {
+    const key = objectKey(p.id, object.schema, object.name);
+    if (!force && (objectDetails[key] || detailLoading[key])) return objectDetails[key] ?? null;
+    detailLoading = { ...detailLoading, [key]: true };
+    if (key in detailErrors) {
+      const next = { ...detailErrors };
+      delete next[key];
+      detailErrors = next;
+    }
+    try {
+      const detail = await bridge.describeObject(p.id, object.schema, object.name);
+      objectDetails = { ...objectDetails, [key]: detail };
+      return detail;
+    } catch (e) {
+      detailErrors = {
+        ...detailErrors,
+        [key]: errorMessage(e) || t('sidebar.metadataError')
+      };
+      return null;
+    } finally {
+      detailLoading = { ...detailLoading, [key]: false };
+    }
+  }
+
+  function expandObjectNode(p: ConnectionProfile, object: DbObject) {
+    setExpanded(objectKey(p.id, object.schema, object.name), true);
+    void loadObjectDetail(p, object);
   }
 
   function openObject(p: ConnectionProfile, object: DbObject) {
@@ -651,7 +1027,7 @@
 
   function openRedisKey(p: ConnectionProfile, key: string) {
     const object: DbObject = {
-      schema: `db${redisState.database(p.id, initialDb(p))}`,
+      schema: redisSchema(p),
       name: key,
       kind: 'key'
     };
@@ -659,27 +1035,196 @@
     void session.openObject(p, object);
   }
 
-  function onTreeKeydown(event: KeyboardEvent) {
-    const items = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
+  function openObjectQuery(p: ConnectionProfile, object: DbObject) {
+    if (object.kind === 'key') openRedisKey(p, object.name);
+    else openObject(p, object);
+  }
+
+  function toggleObjectNode(p: ConnectionProfile, object: DbObject) {
+    const next = !isObjectExpanded(p, object);
+    setExpanded(objectKey(p.id, object.schema, object.name), next);
+    openObjectQuery(p, object);
+    if (next) void loadObjectDetail(p, object);
+  }
+
+  function resolveObject(p: ConnectionProfile, schema: string, name: string): DbObject | null {
+    if (p.engine === 'redis') return { schema, name, kind: 'key' };
+    const loaded = schemaLoaded[p.id]?.[schema] ? (schemaObjects[p.id]?.[schema] ?? []) : [];
+    return (
+      loaded.find((object) => object.name === name) ??
+      (objects[p.id] ?? []).find((object) => object.schema === schema && object.name === name) ??
+      null
+    );
+  }
+
+  function columnLabel(column: ObjectColumn) {
+    const parts = [`${column.name} ${column.typeName}`];
+    if (column.primaryKey) parts.push('PK');
+    else if (column.references) parts.push('FK');
+    else if (column.identity) parts.push(t('explorer.identity'));
+    if (!column.nullable) parts.push('NOT NULL');
+    return parts.join(' · ');
+  }
+
+  function sameObject(
+    entry: { profile: ConnectionProfile; object: DbObject } | null,
+    p: ConnectionProfile,
+    object: DbObject
+  ) {
+    return (
+      !!entry &&
+      entry.profile.id === p.id &&
+      entry.object.schema === object.schema &&
+      entry.object.name === object.name
+    );
+  }
+
+  async function openObjectMenu(
+    p: ConnectionProfile,
+    object: DbObject,
+    x: number,
+    y: number,
+    trigger: HTMLElement | null
+  ) {
+    closeMenu(false);
+    objectMenuTrigger = trigger;
+    const left = Math.max(4, Math.min(x, window.innerWidth - 236));
+    const top = Math.max(4, Math.min(y, window.innerHeight - 176));
+    objectMenu = { profile: p, object, x: left, y: top };
+    await tick();
+    document.querySelector<HTMLButtonElement>('[data-object-menu] [role="menuitem"]')?.focus();
+  }
+
+  function toggleObjectMenu(event: MouseEvent, p: ConnectionProfile, object: DbObject) {
+    event.stopPropagation();
+    if (sameObject(objectMenu, p, object)) {
+      closeObjectMenu(false);
+      return;
+    }
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    void openObjectMenu(p, object, rect.right, rect.bottom + 4, event.currentTarget as HTMLElement);
+  }
+
+  function openObjectContextMenu(event: MouseEvent, p: ConnectionProfile, object: DbObject) {
+    event.preventDefault();
+    event.stopPropagation();
+    void openObjectMenu(p, object, event.clientX, event.clientY, event.currentTarget as HTMLElement);
+  }
+
+  function onObjectMenuKeydown(event: KeyboardEvent) {
+    const items = [
+      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    ];
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeObjectMenu(true);
+      return;
+    }
+    let next = index;
+    if (event.key === 'ArrowDown') next = (index + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else return;
+    event.preventDefault();
+    items[next]?.focus();
+  }
+
+  function qualifiedName(p: ConnectionProfile, object: DbObject) {
+    const doubleQuote = (value: string) => `"${value.replace(/"/g, '""')}"`;
+    const backtickQuote = (value: string) => '`' + value.replace(/`/g, '``') + '`';
+    if (p.engine === 'postgresql') return `${doubleQuote(object.schema)}.${doubleQuote(object.name)}`;
+    if (p.engine === 'mariadb') return `${backtickQuote(object.schema)}.${backtickQuote(object.name)}`;
+    if (p.engine === 'sqlite') {
+      return object.schema && object.schema !== 'main'
+        ? `${doubleQuote(object.schema)}.${doubleQuote(object.name)}`
+        : doubleQuote(object.name);
+    }
+    if (p.engine === 'mongodb') return `${object.schema}.${object.name}`;
+    return object.name;
+  }
+
+  function openQueryAction(p: ConnectionProfile, object: DbObject) {
+    closeObjectMenu(true);
+    openObjectQuery(p, object);
+  }
+
+  function openStructureAction(p: ConnectionProfile, object: DbObject) {
+    closeObjectMenu(false);
+    detailDialog = { profile: p, object };
+  }
+
+  async function copyQualifiedAction(p: ConnectionProfile, object: DbObject) {
+    const qualified = qualifiedName(p, object);
+    closeObjectMenu(true);
+    try {
+      await writeClipboard(qualified);
+      toasts.success('sidebar.qualifiedCopied', { name: qualified });
+    } catch {
+      toasts.errorText(t('sidebar.copyError'));
+    }
+  }
+
+  async function refreshObjectAction(p: ConnectionProfile, object: DbObject) {
+    closeObjectMenu(true);
+    const key = objectKey(p.id, object.schema, object.name);
+    const detail = await loadObjectDetail(p, object, true);
+    if (!detail) {
+      toasts.errorText(detailErrors[key] || t('sidebar.metadataError'));
+      return;
+    }
+    setExpanded(key, true);
+    toasts.success('sidebar.objectRefreshed', { name: object.name });
+  }
+
+  function onTreeKeydown(event: KeyboardEvent) {
+    const tree = event.currentTarget as HTMLElement;
+    const items = [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    const index = items.indexOf(document.activeElement as HTMLElement);
     if (index < 0) return;
     const current = items[index];
-    const schema = current.dataset.schema;
-    const key = current.dataset.collapseKey;
-    if (event.key === 'ArrowRight' && schema && key) {
+    const type = current.dataset.nodeType;
+    const key = current.dataset.nodeKey ?? '';
+    const expanded = current.getAttribute('aria-expanded') === 'true';
+    const schema = current.dataset.schema ?? '';
+    const profile = profiles.find((item) => item.id === tree.dataset.treeProfile);
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      if (type === 'object' && profile) {
+        event.preventDefault();
+        const object = resolveObject(profile, schema, current.dataset.name ?? '');
+        if (object) {
+          const rect = current.getBoundingClientRect();
+          void openObjectMenu(profile, object, rect.right, rect.bottom + 4, current);
+        }
+      }
+      return;
+    }
+    if (event.key === 'ArrowRight') {
       event.preventDefault();
-      if (collapsed[key]) collapsed = { ...collapsed, [key]: false };
-      else if (current.getAttribute('aria-level') === '1' && items[index + 1]?.getAttribute('aria-level') === '2') {
-        items[index + 1]?.focus();
+      if (type === 'schema' && profile) {
+        if (!expanded) expandSchemaNode(profile, schema);
+        else items.find((item) => item.dataset.parentKey === key)?.focus();
+      } else if (type === 'category') {
+        if (!expanded) setExpanded(key, true);
+        else items.find((item) => item.dataset.parentKey === key)?.focus();
+      } else if (type === 'object' && profile) {
+        if (!expanded) {
+          const object = resolveObject(profile, schema, current.dataset.name ?? '');
+          if (object) expandObjectNode(profile, object);
+        } else {
+          items.find((item) => item.dataset.parentKey === key)?.focus();
+        }
       }
       return;
     }
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      if (schema && key) {
-        if (!collapsed[key]) collapsed = { ...collapsed, [key]: true };
-      } else if (current.dataset.parentSchema) {
-        items.find((item) => item.dataset.schema === current.dataset.parentSchema)?.focus();
+      if ((type === 'schema' || type === 'category' || type === 'object') && expanded) {
+        setExpanded(key, false);
+      } else if (current.dataset.parentKey) {
+        items.find((item) => item.dataset.nodeKey === current.dataset.parentKey)?.focus();
       }
       return;
     }
@@ -700,6 +1245,146 @@
   });
   loadInitial();
 </script>
+
+{#snippet treeForProfile(p: ConnectionProfile)}
+  {const groups = $derived(treeGroups(p))}
+  {#if groups.length || p.engine === 'redis'}
+    <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} data-tree-profile={p.id}
+      class="mb-1 border-l border-line pl-2" onkeydown={onTreeKeydown}>
+      {#each groups as schemaNode, schemaIndex (schemaNode.schema)}
+        {const sKey = $derived(schemaKey(p.id, schemaNode.schema))}
+        {const sExpanded = $derived(isSchemaExpanded(p, schemaNode.schema))}
+        {const sSelected = $derived(navigationState.schema(p.id) === schemaNode.schema)}
+        <li role="none">
+          <button type="button" role="treeitem" aria-level={1}
+            aria-expanded={sExpanded ? 'true' : 'false'}
+            aria-selected={sSelected ? 'true' : 'false'}
+            aria-posinset={schemaIndex + 1} aria-setsize={groups.length}
+            data-node-type="schema" data-node-key={sKey} data-schema={schemaNode.schema}
+            class="flex min-h-8 w-full items-center gap-1 truncate rounded px-1.5 text-left font-medium text-fg hover:bg-bg"
+            title={schemaNode.schema}
+            onclick={() => toggleSchemaNode(p, schemaNode.schema)}>
+            <ChevronRight size={13} aria-hidden="true" class={sExpanded ? 'rotate-90' : ''} />
+            <span class="truncate">{schemaNode.schema}</span>
+            <span class="ml-auto shrink-0 text-xs font-normal text-muted" aria-hidden="true">{schemaNode.total}</span>
+          </button>
+          {#if sExpanded}
+            {#if schemaNode.error}
+              <div role="alert" class="mx-1.5 mb-1 rounded-lg border border-line px-2 py-1 text-xs text-muted">
+                {schemaNode.error}
+              </div>
+            {:else if schemaNode.loading && !schemaNode.categories.length}
+              <div role="status" class="flex items-center gap-1.5 px-2 py-1 pl-4 text-xs text-muted">
+                <Spinner /><span>{t('sidebar.loadingMetadata')}</span>
+              </div>
+            {:else if schemaNode.categories.length}
+              <ul role="group" class="border-l border-line pl-1">
+                {#each schemaNode.categories as category, categoryIndex (category.category)}
+                  {const cKey = $derived(categoryKey(p.id, schemaNode.schema, category.category))}
+                  {const cExpanded = $derived(isCategoryExpanded(p, schemaNode.schema, category.category))}
+                  <li role="none">
+                    <button type="button" role="treeitem" aria-level={2}
+                      aria-expanded={cExpanded ? 'true' : 'false'}
+                      aria-selected="false"
+                      aria-posinset={categoryIndex + 1} aria-setsize={schemaNode.categories.length}
+                      data-node-type="category" data-node-key={cKey} data-parent-key={sKey}
+                      data-schema={schemaNode.schema} data-category={category.category}
+                      class="flex min-h-8 w-full items-center gap-1 truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
+                      onclick={() => toggleCategoryNode(p, schemaNode.schema, category.category)}>
+                      <ChevronRight size={12} aria-hidden="true" class={cExpanded ? 'rotate-90' : ''} />
+                      <span class="truncate">{t(`sidebar.category.${category.category}`)}</span>
+                      <span class="ml-auto shrink-0 text-xs text-muted" aria-hidden="true">{category.objects.length}</span>
+                    </button>
+                    {#if cExpanded}
+                      <ul role="group" class="border-l border-line pl-1">
+                        {#each category.objects as o, objectIndex (`${o.schema}.${o.name}`)}
+                          {const oKey = $derived(objectKey(p.id, o.schema, o.name))}
+                          {const oExpanded = $derived(isObjectExpanded(p, o))}
+                          {const oSelected = $derived(activeObject?.id === p.id && activeObject.object.schema === o.schema && activeObject.object.name === o.name)}
+                          {const detail = $derived(objectDetails[oKey])}
+                          {const loadingDetail = $derived(!!detailLoading[oKey])}
+                          {const detailError = $derived(detailErrors[oKey])}
+                          <li role="none">
+                            <div class="group flex items-center gap-0.5">
+                              <button type="button" role="treeitem" aria-level={3}
+                                aria-expanded={oExpanded ? 'true' : 'false'}
+                                aria-selected={oSelected ? 'true' : 'false'}
+                                aria-posinset={objectIndex + 1} aria-setsize={category.objects.length}
+                                data-node-type="object" data-node-key={oKey} data-parent-key={cKey}
+                                data-schema={o.schema} data-name={o.name} data-kind={o.kind}
+                                class="flex min-h-8 min-w-0 flex-1 items-center gap-1 truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg {oSelected ? 'font-medium text-fg' : ''}"
+                                title={leafLabel(o)}
+                                onclick={() => toggleObjectNode(p, o)}
+                                oncontextmenu={(event) => openObjectContextMenu(event, p, o)}>
+                                <ChevronRight size={12} aria-hidden="true" class={oExpanded ? 'rotate-90' : ''} />
+                                <span class="truncate">{leafLabel(o)}</span>
+                              </button>
+                              <!-- Indicador de acciones solo para puntero; el teclado usa Menú/Mayús+F10. -->
+                              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                              <span class="icon-btn shrink-0 cursor-pointer"
+                                data-object-actions="true"
+                                aria-hidden="true"
+                                title={t('sidebar.objectMenuAria', { name: leafLabel(o) })}
+                                onclick={(event) => toggleObjectMenu(event, p, o)}>
+                                <EllipsisVertical size={13} aria-hidden="true" />
+                              </span>
+                            </div>
+                            {#if oExpanded}
+                              <ul role="group" class="border-l border-line pl-1">
+                                {#if loadingDetail && !detail}
+                                  <li role="none">
+                                    <div role="treeitem" aria-level={4} aria-disabled="true" aria-selected="false" tabindex="-1"
+                                      class="flex min-h-8 items-center gap-1.5 px-1.5 pl-4 text-xs text-muted">
+                                      <Spinner /><span>{t('sidebar.loadingMetadata')}</span>
+                                    </div>
+                                  </li>
+                                {:else if detailError && !detail}
+                                  <li role="none">
+                                    <div role="treeitem" aria-level={4} aria-disabled="true" aria-selected="false" tabindex="-1"
+                                      class="flex min-h-8 items-center px-1.5 pl-4 text-xs text-muted">{detailError}</div>
+                                  </li>
+                                {:else if detail?.columns.length}
+                                  {#each detail.columns as column, columnIndex (column.name)}
+                                    {const label = $derived(columnLabel(column))}
+                                    <li role="none">
+                                      <div role="treeitem" aria-level={4}
+                                        aria-selected="false"
+                                        aria-posinset={columnIndex + 1} aria-setsize={detail.columns.length}
+                                        data-node-type="column" data-parent-key={oKey}
+                                        tabindex="-1" title={label}
+                                        class="flex min-h-8 items-center truncate rounded px-1.5 pl-5 text-left text-xs font-mono text-muted hover:bg-bg hover:text-fg">
+                                        {label}
+                                      </div>
+                                    </li>
+                                  {/each}
+                                {:else if detail}
+                                  <li role="none">
+                                    <div role="treeitem" aria-level={4} aria-disabled="true" aria-selected="false" tabindex="-1"
+                                      class="flex min-h-8 items-center px-1.5 pl-4 text-xs text-muted">{t('sidebar.noColumns')}</div>
+                                  </li>
+                                {/if}
+                              </ul>
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {:else if !schemaNode.loading}
+              <div class="px-1.5 py-1 pl-4 text-xs text-muted">{t('sidebar.noObjects')}</div>
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <div class="mb-2 border-l border-line pl-2">
+      <EmptyState text={filter.trim() ? t('sidebar.noMatch') : t('sidebar.noObjects')} class="px-1.5 py-1" />
+    </div>
+  {/if}
+{/snippet}
 
 <aside bind:this={root} aria-label={t('sidebar.connections')}
   class="min-h-0 min-w-0 overflow-auto border-r border-line bg-panel p-2.5">
@@ -831,20 +1516,9 @@
         </div>
       {/if}
       {#if objects[p.id]}
+        {@render treeForProfile(p)}
         {#if p.engine === 'redis'}
           {#if redisCatalogs[p.id]?.keys.length}
-            <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-1 border-l border-line pl-2"
-              onkeydown={onTreeKeydown}>
-              {#each redisCatalogs[p.id]?.keys ?? [] as key, index (key)}
-                <li role="none">
-                  <button type="button" role="treeitem" aria-level={1}
-                    aria-selected={activeObject?.id === p.id && activeObject.object.name === key ? 'true' : 'false'}
-                    aria-posinset={index + 1} aria-setsize={redisCatalogs[p.id]?.keys.length ?? 0}
-                    class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
-                    title={key} onclick={() => openRedisKey(p, key)}>{key}</button>
-                </li>
-              {/each}
-            </ul>
             <div class="mb-2 flex flex-wrap items-center gap-2 border-l border-line pl-2 px-1.5">
               <span class="text-xs text-muted">{t('sidebar.redisLoaded', { count: redisCatalogs[p.id]?.keys.length ?? 0 })}</span>
               {#if redisCatalogs[p.id]?.hasMore}
@@ -861,53 +1535,6 @@
               <EmptyState text={filter.trim() ? t('sidebar.noMatch') : t('sidebar.noKeys')} class="px-1.5 py-1" />
             </div>
           {/if}
-        {:else if hierarchical(p.engine) && schemaGroups(objects[p.id]).length}
-          <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
-            onkeydown={onTreeKeydown}>
-            {#each schemaGroups(objects[p.id]) as group, index (`${group.schema}`)}
-              <li role="none">
-                <button type="button" role="treeitem" aria-level={1} aria-expanded={!isCollapsed(p.id, group.schema)}
-                  aria-selected={navigationState.schema(p.id) === group.schema ? 'true' : 'false'}
-                  aria-posinset={index + 1} aria-setsize={schemaGroups(objects[p.id]).length}
-                  data-schema={group.schema} data-collapse-key={schemaKey(p.id, group.schema)}
-                  class="flex min-h-8 w-full items-center gap-1 truncate rounded px-1.5 text-left font-medium text-fg hover:bg-bg"
-                  title={group.schema} onclick={() => toggleSchema(p, group.schema)}>
-                  <ChevronRight size={13} aria-hidden="true" class={isCollapsed(p.id, group.schema) ? '' : 'rotate-90'} />
-                  <span class="truncate">{group.schema}</span>
-                </button>
-                {#if !isCollapsed(p.id, group.schema)}
-                  <ul role="group" class="border-l border-line pl-1">
-                    {#each group.objects as o, objectIndex (`${o.schema}.${o.name}`)}
-                      <li role="none">
-                        <button type="button" role="treeitem" aria-level={2}
-                          aria-selected={activeObject?.id === p.id && activeObject.object.schema === o.schema && activeObject.object.name === o.name ? 'true' : 'false'}
-                          aria-posinset={objectIndex + 1} aria-setsize={group.objects.length}
-                          data-parent-schema={group.schema}
-                          class="flex min-h-8 w-full items-center truncate rounded px-1.5 pl-4 text-left text-muted hover:bg-bg hover:text-fg"
-                          title={leafLabel(o)} onclick={() => openObject(p, o)}>{leafLabel(o)}</button>
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {:else if visibleTree(objects[p.id]).length}
-          <ul role="tree" aria-label={t('sidebar.treeAria', { name: p.name })} class="mb-2 border-l border-line pl-2"
-            onkeydown={onTreeKeydown}>
-            {#each visibleTree(objects[p.id]) as o, index (`${o.schema}.${o.name}`)}
-              <li role="none">
-                <button type="button" role="treeitem" aria-level={1} aria-selected="false"
-                  aria-posinset={index + 1} aria-setsize={visibleTree(objects[p.id]).length}
-                  class="flex min-h-8 w-full items-center truncate rounded px-1.5 text-left text-muted hover:bg-bg hover:text-fg"
-                  title={objectLabel(o)} onclick={() => openObject(p, o)}>{objectLabel(o)}</button>
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <div class="mb-2 border-l border-line pl-2">
-            <EmptyState text={filter ? t('sidebar.noMatch') : t('sidebar.noObjects')} class="px-1.5 py-1" />
-          </div>
         {/if}
         {#if activeObject?.id === p.id && sqlEngine(p.engine)}
           <div role="group" aria-label={t('transfer.objectActions', { name: activeObject.object.name })}
@@ -975,6 +1602,42 @@
       {t('sidebar.duplicate')}
     </button>
   </div>
+{/if}
+
+{#if objectMenu}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div data-object-menu role="menu" tabindex="-1"
+    aria-label={t('sidebar.objectMenuAria', { name: leafLabel(objectMenu.object) })}
+    class="fixed z-50 min-w-52 rounded-xl border border-control bg-panel p-1 shadow-lg"
+    style="left: {objectMenu.x}px; top: {objectMenu.y}px"
+    onkeydown={onObjectMenuKeydown}>
+    <button type="button" role="menuitem"
+      class="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-bg"
+      onclick={() => openStructureAction(objectMenu!.profile, objectMenu!.object)}>
+      {t('sidebar.viewStructure')}
+    </button>
+    <button type="button" role="menuitem"
+      class="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-bg"
+      onclick={() => openQueryAction(objectMenu!.profile, objectMenu!.object)}>
+      {t('sidebar.openQuery')}
+    </button>
+    <button type="button" role="menuitem"
+      class="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-bg"
+      onclick={() => void copyQualifiedAction(objectMenu!.profile, objectMenu!.object)}>
+      <Copy size={14} aria-hidden="true" />
+      {t('sidebar.copyQualified')}
+    </button>
+    <button type="button" role="menuitem"
+      class="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm hover:bg-bg"
+      onclick={() => void refreshObjectAction(objectMenu!.profile, objectMenu!.object)}>
+      {t('sidebar.refreshObject')}
+    </button>
+  </div>
+{/if}
+
+{#if detailDialog}
+  <ObjectDetailDialog profile={detailDialog.profile} object={detailDialog.object}
+    onclose={() => (detailDialog = null)} />
 {/if}
 
 {#if profileImport}

@@ -5,7 +5,7 @@ use sqlx::{
     Column, Either, Executor, Row, TypeInfo, ValueRef,
 };
 
-use super::{DatabaseDriver, DbObject};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex};
 use crate::{
     edit::{self, EditValue},
     error::{AppError, Result},
@@ -231,6 +231,44 @@ impl DatabaseDriver for SqliteDriver {
             .collect()
     }
 
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query("PRAGMA database_list")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut schemas: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>(1).ok())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if schemas.is_empty() {
+            schemas.push("main".into());
+        }
+        Ok(schemas)
+    }
+
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        let schema = if schema.trim().is_empty() {
+            "main"
+        } else {
+            schema
+        };
+        let quoted = transfer::quote_identifier(schema, transfer::Dialect::Sqlite);
+        let sql = format!(
+            "SELECT name, type FROM {quoted}.sqlite_master \
+             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY 1"
+        );
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|row| {
+                Ok(DbObject {
+                    schema: schema.to_string(),
+                    name: row.try_get(0)?,
+                    kind: row.try_get(1)?,
+                })
+            })
+            .collect()
+    }
+
     async fn execute_query(
         &self,
         query: &str,
@@ -335,6 +373,130 @@ impl DatabaseDriver for SqliteDriver {
             Some(row) => Ok(Some(row.try_get(0)?)),
             None => Ok(None),
         }
+    }
+
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let schema_name = if schema.trim().is_empty() {
+            "main"
+        } else {
+            schema
+        };
+        let kind = self
+            .table_kind(schema_name, name)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró el objeto \"{name}\".")))?;
+        let columns = self.describe_table(schema_name, name).await?;
+        let quoted_table = transfer::quote_identifier(name, transfer::Dialect::Sqlite);
+        let pragma = |command: &str| {
+            if schema_name == "main" {
+                format!("PRAGMA {command}({quoted_table})")
+            } else {
+                format!(
+                    "PRAGMA {}.{command}({quoted_table})",
+                    transfer::quote_identifier(schema_name, transfer::Dialect::Sqlite)
+                )
+            }
+        };
+
+        let fk_rows = sqlx::query(&pragma("foreign_key_list"))
+            .fetch_all(&self.pool)
+            .await?;
+        let mut foreign_keys: Vec<ObjectForeignKey> = Vec::new();
+        let mut references = std::collections::HashMap::new();
+        for row in &fk_rows {
+            let id: i64 = row.try_get(0)?;
+            let ref_table: String = row.try_get(2)?;
+            let column: String = row.try_get(3)?;
+            let ref_column: Option<String> = row.try_get(4)?;
+            let ref_column = ref_column.unwrap_or_default();
+            let reference = format!("{schema_name}.{ref_table}.{ref_column}");
+            references.insert(column.clone(), reference);
+            match foreign_keys.last_mut() {
+                Some(fk) if fk.name == format!("fk_{name}_{id}") => {
+                    fk.columns.push(column);
+                    fk.referenced_columns.push(ref_column);
+                }
+                _ => foreign_keys.push(ObjectForeignKey {
+                    name: format!("fk_{name}_{id}"),
+                    columns: vec![column],
+                    referenced_schema: schema_name.to_string(),
+                    referenced_table: ref_table,
+                    referenced_columns: vec![ref_column],
+                }),
+            }
+        }
+
+        let index_rows = sqlx::query(&pragma("index_list"))
+            .fetch_all(&self.pool)
+            .await?;
+        let mut indexes: Vec<ObjectIndex> = Vec::new();
+        for row in &index_rows {
+            let index_name: String = row.try_get(1)?;
+            let unique: i64 = row.try_get(2)?;
+            let origin: String = row.try_get(3)?;
+            let primary = origin == "pk";
+            let quoted_index = transfer::quote_identifier(&index_name, transfer::Dialect::Sqlite);
+            let info_rows = sqlx::query(&format!("PRAGMA index_info({quoted_index})"))
+                .fetch_all(&self.pool)
+                .await?;
+            let mut index_columns = Vec::new();
+            for info in &info_rows {
+                if let Ok(Some(column)) = info.try_get::<Option<String>, _>(2) {
+                    index_columns.push(column);
+                }
+            }
+            let definition = sqlx::query(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1",
+            )
+            .bind(&index_name)
+            .fetch_optional(&self.pool)
+            .await?
+            .and_then(|row| row.try_get::<Option<String>, _>(0).ok().flatten());
+            indexes.push(ObjectIndex {
+                name: index_name,
+                columns: index_columns,
+                unique: unique != 0,
+                primary,
+                definition,
+            });
+        }
+        if !indexes.iter().any(|index| index.primary) {
+            let pk_columns: Vec<String> = columns
+                .iter()
+                .filter(|column| column.primary_key)
+                .map(|column| column.name.clone())
+                .collect();
+            if !pk_columns.is_empty() {
+                indexes.insert(
+                    0,
+                    ObjectIndex {
+                        name: format!("pk_{name}"),
+                        columns: pk_columns,
+                        unique: true,
+                        primary: true,
+                        definition: None,
+                    },
+                );
+            }
+        }
+        indexes.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.name.cmp(&b.name)));
+
+        let mut object_columns: Vec<ObjectColumn> =
+            columns.iter().map(ObjectColumn::from).collect();
+        for column in &mut object_columns {
+            column.references = references.get(&column.name).cloned();
+        }
+        let ddl = self.table_ddl(schema_name, name).await?;
+        Ok(ObjectDetail {
+            schema: schema_name.to_string(),
+            name: name.to_string(),
+            kind,
+            object_type: None,
+            columns: object_columns,
+            indexes,
+            foreign_keys,
+            ddl,
+        })
     }
 
     async fn update_row(
@@ -1308,6 +1470,78 @@ mod tests {
             .await
             .is_err());
         assert_eq!(typed_count(&driver, "codes").await, 2);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn metadatos_de_esquema_columnas_claves_indices_y_ddl() {
+        let path = std::env::temp_dir().join(format!(
+            "nautilusdb-metadata-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        driver
+            .run_script(
+                "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE); \
+                 CREATE TABLE orders ( \
+                   id INTEGER PRIMARY KEY, \
+                   customer_id INTEGER NOT NULL REFERENCES customers(id), \
+                   estado TEXT DEFAULT 'pendiente' \
+                 ); \
+                 CREATE INDEX idx_orders_estado ON orders (estado); \
+                 CREATE VIEW order_summary AS SELECT id, estado FROM orders;",
+            )
+            .await
+            .unwrap();
+
+        let schemas = driver.list_schemas().await.unwrap();
+        assert!(schemas.iter().any(|schema| schema == "main"), "{schemas:?}");
+        let objects = driver.list_objects_in_schema("main").await.unwrap();
+        assert!(objects
+            .iter()
+            .any(|object| object.name == "orders" && object.kind == "table"));
+        assert!(objects
+            .iter()
+            .any(|object| object.name == "order_summary" && object.kind == "view"));
+
+        let detail = driver.describe_object("main", "orders").await.unwrap();
+        assert_eq!(detail.kind, "table");
+        assert!(detail
+            .columns
+            .iter()
+            .any(|column| column.name == "id" && column.primary_key));
+        let customer = detail
+            .columns
+            .iter()
+            .find(|column| column.name == "customer_id")
+            .unwrap();
+        assert_eq!(customer.references.as_deref(), Some("main.customers.id"));
+        assert!(detail
+            .foreign_keys
+            .iter()
+            .any(|fk| fk.referenced_table == "customers" && fk.columns == vec!["customer_id"]));
+        assert!(detail
+            .indexes
+            .iter()
+            .any(|index| index.name == "idx_orders_estado" && index.columns == vec!["estado"]));
+        assert!(detail.ddl.to_uppercase().contains("CREATE TABLE"));
+        let default = detail
+            .columns
+            .iter()
+            .find(|column| column.name == "estado")
+            .unwrap();
+        assert_eq!(default.default_value.as_deref(), Some("'pendiente'"));
+
+        let view = driver
+            .describe_object("main", "order_summary")
+            .await
+            .unwrap();
+        assert_eq!(view.kind, "view");
+        assert!(view.ddl.to_uppercase().contains("CREATE VIEW"));
+        assert!(!view.columns.is_empty());
 
         driver.disconnect().await;
         let _ = std::fs::remove_file(path);

@@ -7,7 +7,7 @@ use sqlx::{
     Column, Either, Executor, Row, TypeInfo,
 };
 
-use super::{DatabaseDriver, DbObject};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex};
 use crate::{
     edit::{self, EditValue},
     error::{AppError, Result},
@@ -228,6 +228,35 @@ impl DatabaseDriver for MySqlDriver {
             .collect()
     }
 
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        self.list_databases().await
+    }
+
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        let rows = sqlx::query(
+            "SELECT CAST(table_schema AS CHAR), CAST(table_name AS CHAR), \
+             CAST(table_type AS CHAR) FROM information_schema.tables \
+             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) ORDER BY 1, 2",
+        )
+        .bind(schema)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let kind: String = row.try_get(2)?;
+                Ok(DbObject {
+                    schema: row.try_get(0)?,
+                    name: row.try_get(1)?,
+                    kind: if kind.eq_ignore_ascii_case("VIEW") {
+                        "view".into()
+                    } else {
+                        "table".into()
+                    },
+                })
+            })
+            .collect()
+    }
+
     async fn list_databases(&self) -> Result<Vec<String>> {
         let rows = sqlx::query(
             "SELECT CAST(schema_name AS CHAR) FROM information_schema.schemata \
@@ -344,6 +373,124 @@ impl DatabaseDriver for MySqlDriver {
             }
             None => Ok(None),
         }
+    }
+
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let kind = self
+            .table_kind(schema, name)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró el objeto \"{name}\".")))?;
+        let columns = self.describe_table(schema, name).await?;
+
+        let fk_rows = sqlx::query(
+            "SELECT CAST(k.constraint_name AS CHAR), CAST(k.column_name AS CHAR), \
+             CAST(COALESCE(k.referenced_table_schema, k.table_schema) AS CHAR), \
+             CAST(k.referenced_table_name AS CHAR), CAST(k.referenced_column_name AS CHAR) \
+             FROM information_schema.key_column_usage k \
+             JOIN information_schema.table_constraints t \
+               ON t.constraint_schema = k.constraint_schema \
+               AND t.constraint_name = k.constraint_name AND t.table_name = k.table_name \
+             WHERE k.table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND k.table_name = ? \
+               AND t.constraint_type = 'FOREIGN KEY' AND k.referenced_table_name IS NOT NULL \
+             ORDER BY k.constraint_name, k.ordinal_position",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut foreign_keys: Vec<ObjectForeignKey> = Vec::new();
+        let mut references = std::collections::HashMap::new();
+        for row in &fk_rows {
+            let constraint: String = row.try_get(0)?;
+            let column: String = row.try_get(1)?;
+            let ref_schema: String = row.try_get(2)?;
+            let ref_table: String = row.try_get(3)?;
+            let ref_column: String = row.try_get(4)?;
+            references.insert(
+                column.clone(),
+                format!("{ref_schema}.{ref_table}.{ref_column}"),
+            );
+            match foreign_keys.last_mut() {
+                Some(fk) if fk.name == constraint => {
+                    fk.columns.push(column);
+                    fk.referenced_columns.push(ref_column);
+                }
+                _ => foreign_keys.push(ObjectForeignKey {
+                    name: constraint,
+                    columns: vec![column],
+                    referenced_schema: ref_schema,
+                    referenced_table: ref_table,
+                    referenced_columns: vec![ref_column],
+                }),
+            }
+        }
+
+        let index_rows = sqlx::query(
+            "SELECT CAST(index_name AS CHAR), non_unique, CAST(column_name AS CHAR) \
+             FROM information_schema.statistics \
+             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? \
+             ORDER BY CASE WHEN index_name = 'PRIMARY' THEN 0 ELSE 1 END, index_name, seq_in_index",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut indexes: Vec<ObjectIndex> = Vec::new();
+        for row in &index_rows {
+            let index_name: String = row.try_get(0)?;
+            let non_unique: i64 = row.try_get(1)?;
+            let column: Option<String> = row.try_get(2)?;
+            let column = column.unwrap_or_else(|| "(expresión)".into());
+            match indexes.last_mut() {
+                Some(index) if index.name == index_name => index.columns.push(column),
+                _ => {
+                    let primary = index_name == "PRIMARY";
+                    indexes.push(ObjectIndex {
+                        name: index_name,
+                        columns: vec![column],
+                        unique: non_unique == 0,
+                        primary,
+                        definition: None,
+                    });
+                }
+            }
+        }
+        for index in &mut indexes {
+            let qualified = transfer::sql_table_ref(schema, name, transfer::Dialect::Mysql);
+            let cols = index
+                .columns
+                .iter()
+                .map(|column| format!("`{}`", column.replace('`', "``")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            index.definition = Some(if index.primary {
+                format!("PRIMARY KEY ({cols})")
+            } else if index.unique {
+                format!(
+                    "CREATE UNIQUE INDEX `{}` ON {qualified} ({cols})",
+                    index.name
+                )
+            } else {
+                format!("CREATE INDEX `{}` ON {qualified} ({cols})", index.name)
+            });
+        }
+
+        let mut object_columns: Vec<ObjectColumn> =
+            columns.iter().map(ObjectColumn::from).collect();
+        for column in &mut object_columns {
+            column.references = references.get(&column.name).cloned();
+        }
+        let ddl = self.table_ddl(schema, name).await?;
+        Ok(ObjectDetail {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            object_type: None,
+            columns: object_columns,
+            indexes,
+            foreign_keys,
+            ddl,
+        })
     }
 
     async fn update_row(

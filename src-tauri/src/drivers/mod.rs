@@ -18,11 +18,71 @@ use crate::{
     transfer::{self, ExportPayload, ImportFailure, ImportOutcome, ImportRowError, TableColumn},
 };
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DbObject {
     pub schema: String,
     pub name: String,
     pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectColumn {
+    pub name: String,
+    pub type_name: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub primary_key: bool,
+    pub identity: bool,
+    pub references: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectIndex {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+    pub definition: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectForeignKey {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced_schema: String,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectDetail {
+    pub schema: String,
+    pub name: String,
+    pub kind: String,
+    pub object_type: Option<String>,
+    pub columns: Vec<ObjectColumn>,
+    pub indexes: Vec<ObjectIndex>,
+    pub foreign_keys: Vec<ObjectForeignKey>,
+    pub ddl: String,
+}
+
+impl From<&TableColumn> for ObjectColumn {
+    fn from(column: &TableColumn) -> Self {
+        Self {
+            name: column.name.clone(),
+            type_name: column.type_name.clone(),
+            nullable: column.nullable,
+            default_value: column.default_value.clone(),
+            primary_key: column.primary_key,
+            identity: column.identity,
+            references: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +99,51 @@ pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
     async fn ping(&self) -> Result<()>;
     async fn list_objects(&self) -> Result<Vec<DbObject>>;
+    /// Esquemas o bases locales de la conexión activa (primer nivel del árbol).
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        let objects = self.list_objects().await?;
+        let mut schemas: Vec<String> = objects
+            .into_iter()
+            .map(|object| object.schema)
+            .filter(|schema| !schema.is_empty())
+            .collect();
+        schemas.sort();
+        schemas.dedup();
+        Ok(schemas)
+    }
+    /// Objetos de un esquema o base concreta; permite carga diferida por nodo.
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        Ok(self
+            .list_objects()
+            .await?
+            .into_iter()
+            .filter(|object| object.schema == schema)
+            .collect())
+    }
+    /// Metadatos completos de un objeto: columnas, clave primaria/foránea, índices y DDL.
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let columns = self
+            .describe_table(schema, name)
+            .await?
+            .iter()
+            .map(ObjectColumn::from)
+            .collect();
+        let kind = self
+            .table_kind(schema, name)
+            .await?
+            .unwrap_or_else(|| "table".into());
+        let ddl = self.table_ddl(schema, name).await.unwrap_or_default();
+        Ok(ObjectDetail {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            object_type: None,
+            columns,
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            ddl,
+        })
+    }
     /// Bases de datos accesibles desde la conexión activa.
     async fn list_databases(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
@@ -370,6 +475,17 @@ impl DatabaseDriver for Tunneled {
     }
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
         self.guarded(self.driver.list_objects()).await
+    }
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        self.guarded(self.driver.list_schemas()).await
+    }
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        self.guarded(self.driver.list_objects_in_schema(schema))
+            .await
+    }
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        self.guarded(self.driver.describe_object(schema, name))
+            .await
     }
     async fn list_databases(&self) -> Result<Vec<String>> {
         self.guarded(self.driver.list_databases()).await

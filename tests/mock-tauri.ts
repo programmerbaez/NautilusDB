@@ -12,6 +12,7 @@ export interface MockOptions {
   editFailure?: string | null;
   mongo?: boolean;
   mysql?: boolean;
+  sqlite?: boolean;
 }
 
 /**
@@ -170,6 +171,27 @@ export function mockTauri(options: MockOptions = {}) {
       order: profiles.length
     });
   }
+  if (options.sqlite) {
+    profiles.push({
+      id: 'sqlite',
+      name: 'Notas',
+      engine: 'sqlite',
+      host: '',
+      port: 0,
+      database: '/tmp/notas.sqlite',
+      user: '',
+      sslMode: 'disable',
+      tlsCaPath: '',
+      tlsClientCertPath: '',
+      tlsClientKeyPath: '',
+      tlsVerifyHostname: true,
+      ssh: null,
+      readOnly: false,
+      group: '',
+      color: '',
+      order: profiles.length
+    });
+  }
 
   const pgObjects = [
     { schema: 'public', name: 'orders', kind: 'table' },
@@ -187,6 +209,10 @@ export function mockTauri(options: MockOptions = {}) {
       { schema: 'reporting', name: 'sales_summary', kind: 'view' }
     ]
   };
+  const sqliteObjects = [
+    { schema: 'main', name: 'notes', kind: 'table' },
+    { schema: 'main', name: 'notes_summary', kind: 'view' }
+  ];
   const mysqlDatabases = ['billing', 'archive'];
   const mysqlObjectsByDatabase: Record<string, Record<string, any>[]> = {
     billing: [
@@ -344,6 +370,329 @@ export function mockTauri(options: MockOptions = {}) {
     }
     return removed;
   };
+
+  function activePgObjects(): Record<string, any>[] {
+    return pgObjectsByDatabase[activePgDatabase] ?? pgObjects;
+  }
+
+  function activeMysqlObjects(): Record<string, any>[] {
+    return mysqlObjectsByDatabase[activeMysqlDatabase] ?? mysqlObjectsByDatabase.billing;
+  }
+
+  function sqlObjectsAll(profileId: string): Record<string, any>[] {
+    if (profileId === 'mysql') return Object.values(mysqlObjectsByDatabase).flat();
+    if (profileId === 'sqlite') return sqliteObjects;
+    return Object.values(pgObjectsByDatabase).flat();
+  }
+
+  function sqlBaseColumns(name: string): Record<string, any>[] {
+    if (name === 'customers') return customerColumns;
+    if (name === 'notes' || name === 'notes_summary') {
+      return [
+        { name: 'id', typeName: 'integer', kind: 'number', nullable: false, primaryKey: true, identity: false },
+        { name: 'title', typeName: 'text', kind: 'text', nullable: false, primaryKey: false, identity: false },
+        { name: 'body', typeName: 'text', kind: 'text', nullable: true, primaryKey: false, identity: false }
+      ];
+    }
+    if (name === 'order_summary' || name === 'sales_summary') {
+      return viewColumns;
+    }
+    if (name === 'daily_revenue') return noPkColumns;
+    if (name === 'shipments') {
+      return [
+        { name: 'id', typeName: 'integer', kind: 'number', nullable: false, primaryKey: true, identity: false },
+        { name: 'destination', typeName: 'text', kind: 'text', nullable: false, primaryKey: false, identity: false }
+      ];
+    }
+    if (name === 'monthly_sales') {
+      return [
+        { name: 'month', typeName: 'text', kind: 'text', nullable: false, primaryKey: true, identity: false },
+        { name: 'total', typeName: 'integer', kind: 'number', nullable: false, primaryKey: false, identity: false }
+      ];
+    }
+    if (name === 'invoices' || name === 'pending_balance') {
+      return [
+        { name: 'id', typeName: 'int', kind: 'number', nullable: false, primaryKey: true, identity: false },
+        { name: 'customer', typeName: 'varchar(100)', kind: 'text', nullable: false, primaryKey: false, identity: false },
+        { name: 'total', typeName: 'int', kind: 'number', nullable: false, primaryKey: false, identity: false }
+      ];
+    }
+    if (name === 'old_invoices') {
+      return [
+        { name: 'id', typeName: 'int', kind: 'number', nullable: false, primaryKey: true, identity: false },
+        { name: 'customer', typeName: 'varchar(100)', kind: 'text', nullable: false, primaryKey: false, identity: false }
+      ];
+    }
+    return orderColumns;
+  }
+
+  function buildSqlDetail(profileId: string, schema: string, name: string) {
+    const mysql = profileId === 'mysql';
+    const kind =
+      sqlObjectsAll(profileId).find((object) => object.schema === schema && object.name === name)?.kind ??
+      'table';
+    const quote = (value: string) =>
+      mysql ? `\`${value.replace(/`/g, '``')}\`` : `"${value.replace(/"/g, '""')}"`;
+    const qualified = `${quote(schema)}.${quote(name)}`;
+    const columns = sqlBaseColumns(name).map((column) => ({
+      ...column,
+      defaultValue: column.defaultValue ?? null,
+      references: null as string | null
+    }));
+    const foreignKeys: Record<string, any>[] = [];
+    let indexes: Record<string, any>[] = [];
+    if (kind === 'table') {
+      const pk = columns.filter((column) => column.primaryKey).map((column) => column.name);
+      if (pk.length) {
+        indexes.push({
+          name: `${name}_pkey`,
+          columns: pk,
+          unique: true,
+          primary: true,
+          definition: mysql
+            ? `PRIMARY KEY (${pk.map(quote).join(', ')})`
+            : `ALTER TABLE ONLY ${qualified} ADD CONSTRAINT ${quote(`${name}_pkey`)} PRIMARY KEY (${pk.map(quote).join(', ')})`
+        });
+      }
+      if (name === 'orders') {
+        columns.find((column) => column.name === 'cliente')!.references = 'public.customers.nombre';
+        foreignKeys.push({
+          name: 'orders_cliente_fkey',
+          columns: ['cliente'],
+          referencedSchema: 'public',
+          referencedTable: 'customers',
+          referencedColumns: ['nombre']
+        });
+        indexes.push({
+          name: 'idx_orders_estado',
+          columns: ['estado'],
+          unique: false,
+          primary: false,
+          definition: `CREATE INDEX ${quote('idx_orders_estado')} ON ${qualified} (${quote('estado')})`
+        });
+      }
+      if (name === 'customers') {
+        indexes.push({
+          name: 'customers_email_key',
+          columns: ['email'],
+          unique: true,
+          primary: false,
+          definition: `CREATE UNIQUE INDEX ${quote('customers_email_key')} ON ${qualified} (${quote('email')})`
+        });
+      }
+      if (name === 'invoices') {
+        indexes.push({
+          name: 'idx_invoices_customer',
+          columns: ['customer'],
+          unique: false,
+          primary: false,
+          definition: `CREATE INDEX ${quote('idx_invoices_customer')} ON ${qualified} (${quote('customer')})`
+        });
+      }
+    }
+    const columnSql = columns
+      .map((column) => {
+        const parts = [quote(column.name), column.typeName];
+        if (!column.nullable) parts.push('NOT NULL');
+        if (column.primaryKey && !mysql) parts.push('PRIMARY KEY');
+        if (column.defaultValue !== null && column.defaultValue !== undefined) {
+          parts.push(`DEFAULT ${column.defaultValue}`);
+        }
+        return `  ${parts.join(' ')}`;
+      })
+      .join(',\n');
+    let ddl: string;
+    if (kind === 'view') {
+      const selected = columns.map((column) => quote(column.name)).join(', ');
+      ddl = `CREATE VIEW ${qualified} AS SELECT ${selected} FROM ${quote(schema)}.${quote(name === 'order_summary' ? 'orders' : name === 'sales_summary' ? 'monthly_sales' : name === 'notes_summary' ? 'notes' : 'invoices')};`;
+    } else {
+      const constraints = [
+        ...foreignKeys.map(
+          (fk) =>
+            `  CONSTRAINT ${quote(fk.name)} FOREIGN KEY (${fk.columns.map(quote).join(', ')}) REFERENCES ${quote(fk.referencedSchema)}.${quote(fk.referencedTable)} (${fk.referencedColumns.map(quote).join(', ')})`
+        ),
+        ...indexes
+          .filter((index) => index.primary && mysql)
+          .map((index) => `  PRIMARY KEY (${index.columns.map(quote).join(', ')})`)
+      ];
+      ddl = `CREATE TABLE ${qualified} (\n${columnSql}${constraints.length ? `,\n${constraints.join(',\n')}` : ''}\n);`;
+      for (const index of indexes) {
+        if (index.primary) continue;
+        ddl += `\n${index.definition};`;
+      }
+    }
+    return {
+      schema,
+      name,
+      kind,
+      objectType: null,
+      columns,
+      indexes,
+      foreignKeys,
+      ddl
+    };
+  }
+
+  function mongoValueType(value: any): string {
+    if (value === null || value === undefined) return 'null';
+    if (Array.isArray(value)) return 'array';
+    if (typeof value === 'string') return 'string';
+    if (typeof value === 'boolean') return 'bool';
+    if (typeof value === 'number') return Number.isInteger(value) ? 'int' : 'double';
+    if (typeof value === 'object') return 'object';
+    return 'mixed';
+  }
+
+  function buildMongoDetail(schema: string, name: string) {
+    if (!mongoDbs[schema] || !(name in mongoDbs[schema])) {
+      throw {
+        code: 'invalid',
+        message: `No se encontró la colección "${name}".`,
+        action: '',
+        detail: ''
+      };
+    }
+    const docs = mongoDbs[schema][name];
+    const sample = docs[0] ?? {};
+    const fields = ['_id', ...Object.keys(sample).filter((key) => key !== '_id')];
+    const columns = fields.map((field) => ({
+      name: field,
+      typeName: field === '_id' ? 'objectId' : mongoValueType(sample[field]),
+      nullable: field !== '_id',
+      defaultValue: null,
+      primaryKey: field === '_id',
+      identity: false,
+      references: null
+    }));
+    const indexes = [
+      {
+        name: '_id_',
+        columns: ['_id'],
+        unique: true,
+        primary: true,
+        definition: '{ "key": { "_id": 1 }, "name": "_id_" }'
+      }
+    ];
+    if (name === 'pedidos' && columns.some((column) => column.name === 'cliente')) {
+      indexes.push({
+        name: 'idx_pedidos_cliente',
+        columns: ['cliente'],
+        unique: false,
+        primary: false,
+        definition: '{ "key": { "cliente": 1 }, "name": "idx_pedidos_cliente" }'
+      });
+    }
+    const escaped = name.replace(/"/g, '\\"');
+    let ddl = `db.createCollection("${escaped}");`;
+    for (const index of indexes) {
+      const keys = index.columns.map((column) => `"${column}": 1`).join(', ');
+      ddl += `\ndb.${escaped}.createIndex({ ${keys} }, { "name": "${index.name}"${index.unique ? ', "unique": true' : ''} });`;
+    }
+    return {
+      schema,
+      name,
+      kind: 'collection',
+      objectType: 'collection',
+      columns,
+      indexes,
+      foreignKeys: [],
+      ddl
+    };
+  }
+
+  function buildRedisDetail(schema: string, name: string) {
+    const dbMatch = /^db(\d+)$/.exec(schema);
+    const dbIndex = dbMatch ? Number(dbMatch[1]) : redisDbIndex;
+    const db = redisDbs[dbIndex] ?? currentRedis();
+    const type = redisType(db, name);
+    if (type === 'none') {
+      throw {
+        code: 'invalid',
+        message: `No se encontró la clave "${name}".`,
+        action: '',
+        detail: ''
+      };
+    }
+    let size = 0;
+    if (type === 'string') size = db.strings[name].length;
+    else if (type === 'hash') size = Object.keys(db.hashes[name]).length;
+    else if (type === 'list') size = db.lists[name].length;
+    else if (type === 'set') size = db.sets[name].length;
+    else if (type === 'zset') size = Object.keys(db.zsets[name]).length;
+    else if (type === 'stream') size = db.streams[name].length;
+    const escaped = name.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return {
+      schema,
+      name,
+      kind: 'key',
+      objectType: type,
+      columns: [
+        { name: 'tipo', typeName: type, nullable: false, defaultValue: null, primaryKey: false, identity: false, references: null },
+        { name: 'ttl', typeName: 'sin expiración', nullable: false, defaultValue: '-1', primaryKey: false, identity: false, references: null },
+        { name: 'tamaño', typeName: type === 'string' ? 'bytes' : 'elementos', nullable: false, defaultValue: String(size), primaryKey: false, identity: false, references: null }
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: `TYPE "${escaped}" -> ${type}\nTTL "${escaped}" -> sin expiración\nBASE db${dbIndex}`
+    };
+  }
+
+  function buildObjectDetail(profileId: string, schema: string, name: string) {
+    if (profileId === 'redis') return buildRedisDetail(schema, name);
+    if (profileId === 'mongo') return buildMongoDetail(schema, name);
+    return buildSqlDetail(profileId, schema, name);
+  }
+
+  function mockSchemas(profileId: string): string[] {
+    if (profileId === 'pg') {
+      return [...new Set(activePgObjects().map((object) => String(object.schema)))].sort();
+    }
+    if (profileId === 'mysql') {
+      return [...new Set(activeMysqlObjects().map((object) => String(object.schema)))].sort();
+    }
+    if (profileId === 'mongo') return Object.keys(mongoDbs).sort();
+    if (profileId === 'redis') return [`db${redisDbIndex}`];
+    const profile = currentProfiles.find((item) => item.id === profileId);
+    if (profile?.engine === 'sqlite' || profileId === 'sqlite') return ['main'];
+    return ['public'];
+  }
+
+  function mockObjects(profileId: string, schema?: string | null): Record<string, any>[] {
+    let objects: Record<string, any>[] = [];
+    if (profileId === 'pg') {
+      objects = activePgObjects();
+    } else if (profileId === 'mysql') {
+      objects = activeMysqlObjects();
+    } else if (profileId === 'mongo') {
+      objects = Object.entries(mongoDbs).flatMap(([database, collections]) =>
+        Object.keys(collections).map((name) => ({
+          schema: database,
+          name,
+          kind: 'collection'
+        }))
+      );
+    } else if (profileId === 'redis') {
+      const dbMatch = /^db(\d+)$/.exec(schema ?? '');
+      const dbIndex = dbMatch ? Number(dbMatch[1]) : redisDbIndex;
+      const db = redisDbs[dbIndex] ?? currentRedis();
+      objects = redisKeys(db).map((name) => ({
+        schema: `db${dbIndex}`,
+        name,
+        kind: 'key'
+      }));
+    } else if (
+      profileId === 'sqlite' ||
+      currentProfiles.find((item) => item.id === profileId)?.engine === 'sqlite'
+    ) {
+      objects = sqliteObjects;
+    } else {
+      objects = activePgObjects();
+    }
+    if (schema) {
+      objects = objects.filter((object) => object.schema === schema);
+    }
+    return clone(objects);
+  }
 
   function ensureOrders() {
     if (!ordersRows) {
@@ -1445,6 +1794,12 @@ export function mockTauri(options: MockOptions = {}) {
           activePgDatabase = configured in pgObjectsByDatabase ? configured : 'shop';
           return clone(pgObjectsByDatabase[activePgDatabase]);
         }
+        if (
+          args.id === 'sqlite' ||
+          currentProfiles.find((p) => p.id === String(args.id))?.engine === 'sqlite'
+        ) {
+          return clone(sqliteObjects);
+        }
         return clone(pgObjects);
       }
       case 'disconnect':
@@ -1453,6 +1808,32 @@ export function mockTauri(options: MockOptions = {}) {
         if (args.id === 'pg') return clone(pgDatabases);
         if (args.id === 'mysql') return clone(mysqlDatabases);
         return [];
+      case 'list_schemas':
+        return mockSchemas(String(args.id));
+      case 'list_objects': {
+        const calls = ((globalThis as any).__listObjectsCalls ??= []) as {
+          id: string;
+          schema: string | null;
+        }[];
+        const schema = args.schema === undefined || args.schema === null ? null : String(args.schema);
+        calls.push({ id: String(args.id), schema });
+        return mockObjects(String(args.id), schema);
+      }
+      case 'describe_object': {
+        const calls = ((globalThis as any).__describeObjectCalls ??= []) as {
+          id: string;
+          schema: string;
+          name: string;
+        }[];
+        calls.push({
+          id: String(args.id),
+          schema: String(args.schema),
+          name: String(args.name)
+        });
+        return clone(
+          buildObjectDetail(String(args.id), String(args.schema), String(args.name))
+        );
+      }
       case 'select_database': {
         const database = String(args.database ?? '').trim();
         if (!database) {

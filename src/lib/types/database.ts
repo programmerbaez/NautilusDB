@@ -75,6 +75,43 @@ export interface DbObject {
   kind: 'table' | 'view' | 'collection' | 'key' | 'notice';
 }
 
+export interface ObjectColumn {
+  name: string;
+  typeName: string;
+  nullable: boolean;
+  defaultValue?: string | null;
+  primaryKey?: boolean;
+  identity?: boolean;
+  references?: string | null;
+}
+
+export interface ObjectIndex {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  primary: boolean;
+  definition?: string | null;
+}
+
+export interface ObjectForeignKey {
+  name: string;
+  columns: string[];
+  referencedSchema: string;
+  referencedTable: string;
+  referencedColumns: string[];
+}
+
+export interface ObjectDetail {
+  schema: string;
+  name: string;
+  kind: string;
+  objectType?: string | null;
+  columns: ObjectColumn[];
+  indexes: ObjectIndex[];
+  foreignKeys: ObjectForeignKey[];
+  ddl: string;
+}
+
 export interface RedisScanPage {
   keys: string[];
   cursor: string;

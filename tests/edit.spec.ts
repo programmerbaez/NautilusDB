@@ -218,6 +218,7 @@ test('bloquea la edición en vistas, tablas sin PK y resultados con expresiones'
   await expect(page.getByRole('button', { name: 'Insertar fila' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Eliminar fila' })).toHaveCount(0);
 
+  await page.getByRole('treeitem', { name: 'analytics', exact: true }).click();
   await page.getByRole('treeitem', { name: /daily_revenue/ }).click();
   await expect(
     page

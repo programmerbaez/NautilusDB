@@ -46,6 +46,7 @@ test('cambiar de base en PostgreSQL actualiza objetos, indicadores y consultas',
   await expect(tree.getByRole('treeitem', { name: 'shipments', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Base de datos: warehouse', exact: true })).toBeVisible();
 
+  await tree.getByRole('treeitem', { name: 'reporting', exact: true }).click();
   await tree.getByRole('treeitem', { name: 'monthly_sales', exact: true }).click();
   await expect(page.locator('.cm-content')).toContainText('SELECT * FROM "reporting"."monthly_sales"');
   await expect.poll(() => lastQuery(page)).toContain('"reporting"."monthly_sales"');
@@ -64,7 +65,7 @@ test('cambiar de base en MySQL califica base y esquema y actualiza los indicador
   await expect(page.locator('[data-tab-context]')).toHaveText(['billing · billing']);
 
   const tree = page.getByRole('tree', { name: 'Objetos de Facturación' });
-  await tree.getByRole('treeitem', { name: 'billing.invoices', exact: true }).click();
+  await tree.getByRole('treeitem', { name: 'invoices', exact: true }).click();
   await expect(page.locator('.cm-content')).toContainText('SELECT * FROM `billing`.`invoices`');
   await expect.poll(() => lastQuery(page)).toContain('`billing`.`invoices`');
   await expect(page.getByRole('grid')).toContainText('120');
@@ -74,8 +75,8 @@ test('cambiar de base en MySQL califica base y esquema y actualiza los indicador
     .getByRole('option', { name: 'archive', exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'Base de datos: archive', exact: true })).toBeVisible();
-  await expect(tree.getByRole('treeitem', { name: 'archive.old_invoices', exact: true })).toBeVisible();
-  await tree.getByRole('treeitem', { name: 'archive.old_invoices', exact: true }).click();
+  await expect(tree.getByRole('treeitem', { name: 'old_invoices', exact: true })).toBeVisible();
+  await tree.getByRole('treeitem', { name: 'old_invoices', exact: true }).click();
   await expect(page.locator('.cm-content')).toContainText('SELECT * FROM `archive`.`old_invoices`');
   await expect.poll(() => lastQuery(page)).toContain('`archive`.`old_invoices`');
   await expect(page.getByRole('grid')).toContainText('Marta');
@@ -92,26 +93,36 @@ test('árbol jerárquico PostgreSQL permite colapsar y expandir esquemas con tec
 
   const tree = page.getByRole('tree', { name: 'Objetos de Tienda' });
   const items = tree.getByRole('treeitem');
-  await expect(items).toHaveCount(6);
+  await expect(items).toHaveCount(7);
 
   const publicNode = tree.getByRole('treeitem', { name: 'public', exact: true });
   await publicNode.focus();
   await page.keyboard.press('ArrowLeft');
   await expect(publicNode).toHaveAttribute('aria-expanded', 'false');
-  await expect(items).toHaveCount(3);
+  await expect(items).toHaveCount(2);
   await expect(tree.getByRole('treeitem', { name: 'orders', exact: true })).toHaveCount(0);
 
   await page.keyboard.press('ArrowRight');
   await expect(publicNode).toHaveAttribute('aria-expanded', 'true');
-  await expect(items).toHaveCount(6);
+  await expect(items).toHaveCount(7);
+
+  const tablesNode = tree.getByRole('treeitem', { name: 'Tablas', exact: true }).first();
+  await tablesNode.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(tablesNode).toHaveAttribute('aria-expanded', 'false');
+  await expect(items).toHaveCount(5);
+  await page.keyboard.press('ArrowRight');
+  await expect(items).toHaveCount(7);
 
   const analyticsNode = tree.getByRole('treeitem', { name: 'analytics', exact: true });
   await analyticsNode.focus();
-  await page.keyboard.press('ArrowLeft');
   await expect(analyticsNode).toHaveAttribute('aria-expanded', 'false');
-  await expect(items).toHaveCount(5);
   await page.keyboard.press('ArrowRight');
-  await expect(items).toHaveCount(6);
+  await expect(analyticsNode).toHaveAttribute('aria-expanded', 'true');
+  await expect(tree.getByRole('treeitem', { name: 'daily_revenue', exact: true })).toBeVisible();
+  await expect(items).toHaveCount(9);
+  await page.keyboard.press('ArrowRight');
+  await expect(tree.getByRole('treeitem', { name: 'Tablas', exact: true }).last()).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(tree.getByRole('treeitem', { name: 'daily_revenue', exact: true })).toBeFocused();
 });

@@ -7,7 +7,7 @@ use sqlx::{
     Column, Either, Executor, Row, TypeInfo,
 };
 
-use super::{DatabaseDriver, DbObject};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex};
 use crate::{
     edit::{self, EditValue},
     error::{AppError, Result},
@@ -206,6 +206,36 @@ impl DatabaseDriver for PostgresDriver {
             .collect()
     }
 
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT nspname::text FROM pg_namespace \
+             WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' ORDER BY 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        let rows = sqlx::query(
+            "SELECT table_schema::text, table_name::text, table_type::text \
+             FROM information_schema.tables WHERE table_schema = $1 ORDER BY 1, 2",
+        )
+        .bind(schema)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let kind: String = row.try_get(2)?;
+                Ok(DbObject {
+                    schema: row.try_get(0)?,
+                    name: row.try_get(1)?,
+                    kind: if kind == "VIEW" { "view" } else { "table" }.into(),
+                })
+            })
+            .collect()
+    }
+
     async fn list_databases(&self) -> Result<Vec<String>> {
         let rows = sqlx::query(
             "SELECT datname::text FROM pg_database \
@@ -322,6 +352,112 @@ impl DatabaseDriver for PostgresDriver {
             Some(row) => Ok(Some(row.try_get(0)?)),
             None => Ok(None),
         }
+    }
+
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let kind = self
+            .table_kind(schema, name)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No se encontró el objeto \"{name}\".")))?;
+        let columns = self.describe_table(schema, name).await?;
+
+        let fk_rows = sqlx::query(
+            "SELECT con.conname::text, src.attname::text, fn.nspname::text, \
+             fc.relname::text, dst.attname::text \
+             FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_class fc ON fc.oid = con.confrelid \
+             JOIN pg_namespace fn ON fn.oid = fc.relnamespace \
+             JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS s(src_num, ord) ON true \
+             JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS d(dst_num, ord) ON d.ord = s.ord \
+             JOIN pg_attribute src ON src.attrelid = con.conrelid AND src.attnum = s.src_num \
+             JOIN pg_attribute dst ON dst.attrelid = con.confrelid AND dst.attnum = d.dst_num \
+             WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
+             ORDER BY con.conname, s.ord",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut foreign_keys: Vec<ObjectForeignKey> = Vec::new();
+        let mut references = std::collections::HashMap::new();
+        for row in &fk_rows {
+            let constraint: String = row.try_get(0)?;
+            let column: String = row.try_get(1)?;
+            let ref_schema: String = row.try_get(2)?;
+            let ref_table: String = row.try_get(3)?;
+            let ref_column: String = row.try_get(4)?;
+            references.insert(
+                column.clone(),
+                format!("{ref_schema}.{ref_table}.{ref_column}"),
+            );
+            match foreign_keys.last_mut() {
+                Some(fk) if fk.name == constraint => {
+                    fk.columns.push(column);
+                    fk.referenced_columns.push(ref_column);
+                }
+                _ => foreign_keys.push(ObjectForeignKey {
+                    name: constraint,
+                    columns: vec![column],
+                    referenced_schema: ref_schema,
+                    referenced_table: ref_table,
+                    referenced_columns: vec![ref_column],
+                }),
+            }
+        }
+
+        let index_rows = sqlx::query(
+            "SELECT ic.relname::text, i.indisunique, i.indisprimary, \
+             pg_get_indexdef(i.indexrelid)::text, \
+             pg_get_indexdef(i.indexrelid, k, true)::text \
+             FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_class ic ON ic.oid = i.indexrelid \
+             CROSS JOIN LATERAL generate_series(1, GREATEST(i.indnatts::int, 0)) AS k \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+             ORDER BY i.indisprimary DESC, ic.relname, k",
+        )
+        .bind(schema)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut indexes: Vec<ObjectIndex> = Vec::new();
+        for row in &index_rows {
+            let index_name: String = row.try_get(0)?;
+            let unique: bool = row.try_get(1)?;
+            let primary: bool = row.try_get(2)?;
+            let definition: String = row.try_get(3)?;
+            let column: String = row.try_get(4)?;
+            match indexes.last_mut() {
+                Some(index) if index.name == index_name => index.columns.push(column),
+                _ => indexes.push(ObjectIndex {
+                    name: index_name,
+                    columns: vec![column],
+                    unique,
+                    primary,
+                    definition: Some(definition),
+                }),
+            }
+        }
+
+        let mut object_columns: Vec<ObjectColumn> =
+            columns.iter().map(ObjectColumn::from).collect();
+        for column in &mut object_columns {
+            column.references = references.get(&column.name).cloned();
+        }
+        let ddl = self.table_ddl(schema, name).await?;
+        Ok(ObjectDetail {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            object_type: None,
+            columns: object_columns,
+            indexes,
+            foreign_keys,
+            ddl,
+        })
     }
 
     async fn update_row(

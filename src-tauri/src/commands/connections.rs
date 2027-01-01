@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::{
     diagnostics,
-    drivers::{self, DbObject},
+    drivers::{self, DbObject, ObjectDetail},
     error::{AppError, Result},
     log_event,
     profiles::{self, ConnectionProfile, Engine, SslMode},
@@ -364,16 +364,53 @@ pub async fn disconnect(app: AppHandle, state: State<'_, AppState>, id: String) 
     Ok(())
 }
 
-#[tauri::command]
-pub async fn list_databases(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
-    let driver = state
+async fn active_driver(
+    state: &State<'_, AppState>,
+    id: &str,
+) -> Result<std::sync::Arc<dyn drivers::DatabaseDriver>> {
+    state
         .active
         .lock()
         .await
-        .get(&id)
+        .get(id)
         .cloned()
-        .ok_or_else(|| AppError::Invalid("La conexión está cerrada.".into()))?;
+        .ok_or_else(|| AppError::Invalid("La conexión está cerrada.".into()))
+}
+
+#[tauri::command]
+pub async fn list_databases(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
+    let driver = active_driver(&state, &id).await?;
     driver.list_databases().await
+}
+
+#[tauri::command]
+pub async fn list_schemas(state: State<'_, AppState>, id: String) -> Result<Vec<String>> {
+    let driver = active_driver(&state, &id).await?;
+    driver.list_schemas().await
+}
+
+#[tauri::command]
+pub async fn list_objects(
+    state: State<'_, AppState>,
+    id: String,
+    schema: Option<String>,
+) -> Result<Vec<DbObject>> {
+    let driver = active_driver(&state, &id).await?;
+    match schema.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(schema) => driver.list_objects_in_schema(schema).await,
+        None => driver.list_objects().await,
+    }
+}
+
+#[tauri::command]
+pub async fn describe_object(
+    state: State<'_, AppState>,
+    id: String,
+    schema: String,
+    name: String,
+) -> Result<ObjectDetail> {
+    let driver = active_driver(&state, &id).await?;
+    driver.describe_object(&schema, &name).await
 }
 
 #[tauri::command]

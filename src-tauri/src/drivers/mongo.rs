@@ -9,7 +9,7 @@ use mongodb::{
 };
 use serde_json::{json, Map, Value};
 
-use super::{DatabaseDriver, DbObject};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectIndex};
 use crate::{
     edit::DocumentEdit,
     error::{AppError, Result},
@@ -293,6 +293,42 @@ pub struct MongoDriver {
     _tls_temp: Option<TempPem>,
 }
 
+fn bson_type_name(value: &Bson) -> &'static str {
+    match value {
+        Bson::String(_) => "string",
+        Bson::Int32(_) | Bson::Int64(_) => "int",
+        Bson::Double(_) => "double",
+        Bson::Decimal128(_) => "decimal",
+        Bson::Boolean(_) => "bool",
+        Bson::ObjectId(_) => "objectId",
+        Bson::DateTime(_) => "date",
+        Bson::Timestamp(_) => "timestamp",
+        Bson::Array(_) => "array",
+        Bson::Document(_) => "object",
+        Bson::Binary(_) => "binary",
+        Bson::Null => "null",
+        _ => "mixed",
+    }
+}
+
+fn indexes_ordered<'a>(
+    models: &'a [mongodb::IndexModel],
+    indexes: &'a [ObjectIndex],
+) -> Vec<&'a ObjectIndex> {
+    models
+        .iter()
+        .filter_map(|model| {
+            let columns: Vec<String> = model.keys.keys().cloned().collect();
+            let name = model
+                .options
+                .as_ref()
+                .and_then(|options| options.name.clone())
+                .unwrap_or_else(|| columns.join("_"));
+            indexes.iter().find(|index| index.name == name)
+        })
+        .collect()
+}
+
 fn failed(e: mongodb::error::Error) -> AppError {
     AppError::Driver(format!("MongoDB: {e}"))
 }
@@ -445,30 +481,153 @@ impl DatabaseDriver for MongoDriver {
     }
 
     async fn list_objects(&self) -> Result<Vec<DbObject>> {
+        let schemas = self.list_schemas().await?;
+        let mut objects = Vec::new();
+        for db in schemas {
+            objects.extend(self.list_objects_in_schema(&db).await?);
+        }
+        Ok(objects)
+    }
+
+    async fn list_schemas(&self) -> Result<Vec<String>> {
         let databases = if self.database.is_empty() {
             self.client.list_database_names().await.map_err(failed)?
         } else {
             vec![self.database.clone()]
         };
-        let mut objects = Vec::new();
-        for db in databases {
-            if self.database.is_empty() && ["admin", "local", "config"].contains(&db.as_str()) {
-                continue;
-            }
-            let mut names = self
-                .client
-                .database(&db)
-                .list_collection_names()
-                .await
-                .map_err(failed)?;
-            names.sort();
-            objects.extend(names.into_iter().map(|name| DbObject {
-                schema: db.clone(),
+        let mut databases: Vec<String> = databases
+            .into_iter()
+            .filter(|db| {
+                !(self.database.is_empty() && ["admin", "local", "config"].contains(&db.as_str()))
+            })
+            .collect();
+        databases.sort();
+        Ok(databases)
+    }
+
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        let mut names = self
+            .client
+            .database(schema)
+            .list_collection_names()
+            .await
+            .map_err(failed)?;
+        names.sort();
+        Ok(names
+            .into_iter()
+            .map(|name| DbObject {
+                schema: schema.to_string(),
                 name,
                 kind: "collection".into(),
-            }));
+            })
+            .collect())
+    }
+
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let database = self.client.database(schema);
+        let names = database.list_collection_names().await.map_err(failed)?;
+        if !names.iter().any(|item| item == name) {
+            return Err(AppError::Invalid(format!(
+                "No se encontró la colección \"{name}\"."
+            )));
         }
-        Ok(objects)
+        let collection = database.collection::<Document>(name);
+        let models: Vec<mongodb::IndexModel> = collection
+            .list_indexes()
+            .await
+            .map_err(failed)?
+            .try_collect()
+            .await
+            .map_err(failed)?;
+        let sample = collection.find_one(doc! {}).await.map_err(failed)?;
+
+        let mut indexes = Vec::with_capacity(models.len());
+        for model in &models {
+            let columns: Vec<String> = model.keys.keys().cloned().collect();
+            let options = model.options.as_ref();
+            let index_name = options
+                .and_then(|options| options.name.clone())
+                .unwrap_or_else(|| columns.join("_"));
+            let primary = index_name == "_id_";
+            let unique = primary || options.and_then(|options| options.unique).unwrap_or(false);
+            let definition = serde_json::to_string_pretty(model).ok();
+            indexes.push(ObjectIndex {
+                name: index_name,
+                columns,
+                unique,
+                primary,
+                definition,
+            });
+        }
+        indexes.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.name.cmp(&b.name)));
+
+        let mut field_names: Vec<String> = vec!["_id".into()];
+        if let Some(document) = &sample {
+            for key in document.keys() {
+                if key != "_id" && !field_names.contains(key) {
+                    field_names.push(key.clone());
+                }
+            }
+        }
+        for index in &indexes {
+            for column in &index.columns {
+                if !field_names.contains(column) {
+                    field_names.push(column.clone());
+                }
+            }
+        }
+        let columns = field_names
+            .into_iter()
+            .map(|field| {
+                let value = sample
+                    .as_ref()
+                    .and_then(|document| document.get(&field))
+                    .or_else(|| models.iter().find_map(|model| model.keys.get(&field)));
+                let is_id = field == "_id";
+                ObjectColumn {
+                    name: field,
+                    type_name: value
+                        .map(bson_type_name)
+                        .unwrap_or(if is_id { "objectId" } else { "mixed" })
+                        .into(),
+                    nullable: !is_id,
+                    default_value: None,
+                    primary_key: is_id,
+                    identity: false,
+                    references: None,
+                }
+            })
+            .collect();
+
+        let escaped = name.replace('"', "\\\"");
+        let mut ddl = format!("db.createCollection(\"{escaped}\");");
+        for (model, index) in models.iter().zip(indexes_ordered(&models, &indexes)) {
+            let keys = serde_json::to_string(&model.keys).unwrap_or_else(|_| "{}".into());
+            let mut opts = Vec::new();
+            opts.push(format!("\"name\": \"{}\"", index.name.replace('"', "\\\"")));
+            if index.unique && !index.primary {
+                opts.push("\"unique\": true".into());
+            }
+            if let Some(options) = &model.options {
+                if options.sparse == Some(true) {
+                    opts.push("\"sparse\": true".into());
+                }
+            }
+            ddl.push_str(&format!(
+                "\ndb.{escaped}.createIndex({keys}, {{ {} }});",
+                opts.join(", ")
+            ));
+        }
+        Ok(ObjectDetail {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind: "collection".into(),
+            object_type: Some("collection".into()),
+            columns,
+            indexes,
+            foreign_keys: Vec::new(),
+            ddl,
+        })
     }
 
     async fn execute_query(

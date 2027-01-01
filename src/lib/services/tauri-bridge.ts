@@ -9,6 +9,7 @@ import type {
   ExportPayload,
   ImportOutcome,
   ImportStrategy,
+  ObjectDetail,
   ProfileImportPreview,
   ProfileImportResult,
   QueryResult,
@@ -56,6 +57,11 @@ export const connect = (id: string, trustedFingerprint: string | null = null) =>
   invoke<DbObject[]>('connect', { id, trustedFingerprint });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
 export const listDatabases = (id: string) => invoke<string[]>('list_databases', { id });
+export const listSchemas = (id: string) => invoke<string[]>('list_schemas', { id });
+export const listObjects = (id: string, schema?: string | null) =>
+  invoke<DbObject[]>('list_objects', { id, schema: schema ?? null });
+export const describeObject = (id: string, schema: string, name: string) =>
+  invoke<ObjectDetail>('describe_object', { id, schema, name });
 export const selectDatabase = (id: string, database: string) =>
   invoke<DbObject[]>('select_database', { id, database });
 

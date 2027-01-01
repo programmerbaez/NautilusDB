@@ -84,6 +84,30 @@ async fn mongo_ejecuta_find_agregacion_conteo_distintas_y_escrituras() {
         1
     );
 
+    let schemas = driver.list_schemas().await.unwrap();
+    assert!(schemas.iter().any(|schema| schema == &database));
+    let collections = driver.list_objects_in_schema(&database).await.unwrap();
+    assert!(collections
+        .iter()
+        .any(|object| object.name == "pedidos" && object.kind == "collection"));
+    let detail = driver.describe_object(&database, "pedidos").await.unwrap();
+    assert_eq!(detail.kind, "collection");
+    assert_eq!(detail.object_type.as_deref(), Some("collection"));
+    assert!(detail
+        .columns
+        .iter()
+        .any(|column| column.name == "_id" && column.primary_key));
+    assert!(detail
+        .columns
+        .iter()
+        .any(|column| column.name == "cliente" && column.type_name == "string"));
+    assert!(detail
+        .indexes
+        .iter()
+        .any(|index| index.name == "_id_" && index.primary));
+    assert!(detail.ddl.contains("createCollection"));
+    assert!(detail.ddl.contains("createIndex"));
+
     let found = run(
         &driver,
         r#"{"collection":"pedidos","filter":{"estado":"pendiente"}}"#,

@@ -137,6 +137,20 @@ async fn redis_scan_pagina_y_busca_sin_corte_de_500() {
     assert!(!search.has_more);
     assert_eq!(search.database, 0);
 
+    let schemas = driver.list_schemas().await.unwrap();
+    assert_eq!(schemas, vec!["db0"]);
+    let objects = driver.list_objects_in_schema("db0").await.unwrap();
+    assert!(objects
+        .iter()
+        .any(|object| object.schema == "db0" && object.name == needle && object.kind == "key"));
+    let detail = driver.describe_object("db0", &needle).await.unwrap();
+    assert_eq!(detail.kind, "key");
+    assert_eq!(detail.object_type.as_deref(), Some("string"));
+    assert_eq!(detail.columns[0].name, "tipo");
+    assert_eq!(detail.columns[0].type_name, "string");
+    assert!(detail.columns.iter().any(|column| column.name == "ttl"));
+    assert!(detail.ddl.contains("TYPE"));
+
     let invalid = driver
         .redis_scan("no-es-cursor", None, 200)
         .await

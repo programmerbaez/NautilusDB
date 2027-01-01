@@ -118,6 +118,36 @@ async fn postgresql_cambia_entre_dos_bases_y_lista_varios_esquemas() {
     assert_object(&objects, "analytics", "daily_revenue", "table");
     assert!(objects.iter().all(|object| object.schema != "reporting"));
 
+    let schemas = first.list_schemas().await.unwrap();
+    assert!(schemas.iter().any(|schema| schema == "public"));
+    assert!(schemas.iter().any(|schema| schema == "analytics"));
+    assert!(!schemas.iter().any(|schema| schema == "information_schema"));
+    let public_objects = first.list_objects_in_schema("public").await.unwrap();
+    assert_object(&public_objects, "public", "orders", "table");
+    assert!(public_objects
+        .iter()
+        .all(|object| object.schema == "public"));
+    let analytics_objects = first.list_objects_in_schema("analytics").await.unwrap();
+    assert_object(&analytics_objects, "analytics", "daily_revenue", "table");
+    let orders = first.describe_object("public", "orders").await.unwrap();
+    assert_eq!(orders.kind, "table");
+    assert_eq!(orders.columns.len(), 3);
+    let id = orders
+        .columns
+        .iter()
+        .find(|column| column.name == "id")
+        .unwrap();
+    assert!(id.primary_key && !id.nullable);
+    assert!(orders.indexes.iter().any(|index| index.primary));
+    assert!(orders.ddl.contains("CREATE TABLE"));
+    let view = first
+        .describe_object("public", "order_totals")
+        .await
+        .unwrap();
+    assert_eq!(view.kind, "view");
+    assert!(view.ddl.contains("VIEW"));
+    assert_eq!(view.columns.len(), 2);
+
     let main_query = first
         .default_query("analytics", "daily_revenue")
         .await
@@ -181,6 +211,33 @@ async fn mariadb_cambia_entre_dos_bases_y_califica_base_y_esquema() {
     assert_object(&objects, "billing", "invoices", "table");
     assert_object(&objects, "billing", "pending_balance", "view");
     assert!(objects.iter().all(|object| object.schema == "billing"));
+
+    let schemas = first.list_schemas().await.unwrap();
+    assert!(schemas.iter().any(|schema| schema == "billing"));
+    assert!(schemas.iter().any(|schema| schema == "archive"));
+    let billing_objects = first.list_objects_in_schema("billing").await.unwrap();
+    assert_object(&billing_objects, "billing", "invoices", "table");
+    assert!(billing_objects
+        .iter()
+        .all(|object| object.schema == "billing"));
+    let invoices = first.describe_object("billing", "invoices").await.unwrap();
+    assert_eq!(invoices.kind, "table");
+    assert_eq!(invoices.columns.len(), 3);
+    let id = invoices
+        .columns
+        .iter()
+        .find(|column| column.name == "id")
+        .unwrap();
+    assert!(id.primary_key && !id.nullable);
+    assert!(invoices.indexes.iter().any(|index| index.primary));
+    assert!(invoices.ddl.to_uppercase().contains("CREATE TABLE"));
+    let view = first
+        .describe_object("billing", "pending_balance")
+        .await
+        .unwrap();
+    assert_eq!(view.kind, "view");
+    assert!(view.ddl.to_uppercase().contains("VIEW"));
+    assert_eq!(view.columns.len(), 3);
 
     let query = first.default_query("billing", "invoices").await.unwrap();
     assert_eq!(query, "SELECT * FROM `billing`.`invoices`");

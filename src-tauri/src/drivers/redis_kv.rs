@@ -12,7 +12,7 @@ use redis::{
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use super::{DatabaseDriver, DbObject, RedisScanPage};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectIndex, RedisScanPage};
 use crate::{
     edit::DocumentEdit,
     error::{AppError, Result},
@@ -160,6 +160,12 @@ pub struct RedisDriver {
     db: AtomicI64,
 }
 
+fn parse_db_schema(schema: &str) -> Option<i64> {
+    schema
+        .strip_prefix("db")
+        .and_then(|value| value.trim().parse::<i64>().ok())
+}
+
 fn failed(e: redis::RedisError) -> AppError {
     AppError::Driver(format!("Redis: {e}"))
 }
@@ -249,26 +255,9 @@ impl RedisDriver {
     async fn connection(&self) -> Result<MultiplexedConnection> {
         self.connection_for(self.current_db()).await
     }
-}
 
-#[async_trait]
-impl DatabaseDriver for RedisDriver {
-    fn engine(&self) -> Engine {
-        Engine::Redis
-    }
-
-    async fn ping(&self) -> Result<()> {
-        let mut connection = self.connection().await?;
-        redis::cmd("PING")
-            .query_async::<()>(&mut connection)
-            .await
-            .map_err(failed)
-    }
-
-    /// Usa SCAN (nunca KEYS) y recorre todas las claves de la base activa.
-    async fn list_objects(&self) -> Result<Vec<DbObject>> {
-        let schema = format!("db{}", self.current_db());
-        let mut connection = self.connection().await?;
+    async fn scan_keys(&self, db: i64) -> Result<Vec<String>> {
+        let mut connection = self.connection_for(db).await?;
         let mut keys = BTreeSet::new();
         let mut cursor = 0u64;
         loop {
@@ -289,7 +278,43 @@ impl DatabaseDriver for RedisDriver {
                 break;
             }
         }
-        Ok(keys
+        Ok(keys.into_iter().collect())
+    }
+}
+
+#[async_trait]
+impl DatabaseDriver for RedisDriver {
+    fn engine(&self) -> Engine {
+        Engine::Redis
+    }
+
+    async fn ping(&self) -> Result<()> {
+        let mut connection = self.connection().await?;
+        redis::cmd("PING")
+            .query_async::<()>(&mut connection)
+            .await
+            .map_err(failed)
+    }
+
+    /// Usa SCAN (nunca KEYS) y recorre todas las claves de la base activa.
+    async fn list_objects(&self) -> Result<Vec<DbObject>> {
+        let db = self.current_db();
+        self.list_objects_in_schema(&format!("db{db}")).await
+    }
+
+    async fn list_schemas(&self) -> Result<Vec<String>> {
+        Ok(vec![format!("db{}", self.current_db())])
+    }
+
+    async fn list_objects_in_schema(&self, schema: &str) -> Result<Vec<DbObject>> {
+        let db = parse_db_schema(schema).unwrap_or_else(|| self.current_db());
+        if db < 0 {
+            return Err(AppError::Invalid("La base de Redis no es válida.".into()));
+        }
+        let schema = format!("db{db}");
+        Ok(self
+            .scan_keys(db)
+            .await?
             .into_iter()
             .map(|name| DbObject {
                 schema: schema.clone(),
@@ -297,6 +322,115 @@ impl DatabaseDriver for RedisDriver {
                 kind: "key".into(),
             })
             .collect())
+    }
+
+    async fn describe_object(&self, schema: &str, name: &str) -> Result<ObjectDetail> {
+        let db = parse_db_schema(schema).unwrap_or_else(|| self.current_db());
+        let mut connection = self.connection_for(db).await?;
+        let kind: String = redis::cmd("TYPE")
+            .arg(name)
+            .query_async(&mut connection)
+            .await
+            .map_err(failed)?;
+        if kind == "none" {
+            return Err(AppError::Invalid(format!(
+                "No se encontró la clave \"{name}\"."
+            )));
+        }
+        let ttl: i64 = redis::cmd("TTL")
+            .arg(name)
+            .query_async(&mut connection)
+            .await
+            .map_err(failed)?;
+        let size: Option<i64> = match kind.as_str() {
+            "string" => redis::cmd("STRLEN")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            "hash" => redis::cmd("HLEN")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            "list" => redis::cmd("LLEN")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            "set" => redis::cmd("SCARD")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            "zset" => redis::cmd("ZCARD")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            "stream" => redis::cmd("XLEN")
+                .arg(name)
+                .query_async(&mut connection)
+                .await
+                .ok(),
+            _ => None,
+        };
+        let empty = || ObjectColumn {
+            name: String::new(),
+            type_name: String::new(),
+            nullable: false,
+            default_value: None,
+            primary_key: false,
+            identity: false,
+            references: None,
+        };
+        let mut columns = Vec::new();
+        columns.push(ObjectColumn {
+            name: "tipo".into(),
+            type_name: kind.clone(),
+            ..empty()
+        });
+        columns.push(ObjectColumn {
+            name: "ttl".into(),
+            type_name: if ttl < 0 {
+                "sin expiración"
+            } else {
+                "segundos"
+            }
+            .into(),
+            default_value: Some(ttl.to_string()),
+            ..empty()
+        });
+        if let Some(size) = size {
+            columns.push(ObjectColumn {
+                name: "tamaño".into(),
+                type_name: if kind == "string" {
+                    "bytes"
+                } else {
+                    "elementos"
+                }
+                .into(),
+                default_value: Some(size.to_string()),
+                ..empty()
+            });
+        }
+        let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+        let ttl_text = if ttl < 0 {
+            "sin expiración".to_string()
+        } else {
+            format!("{ttl} segundos")
+        };
+        let ddl = format!("TYPE {quoted} -> {kind}\nTTL {quoted} -> {ttl_text}\nBASE db{db}");
+        Ok(ObjectDetail {
+            schema: format!("db{db}"),
+            name: name.to_string(),
+            kind: "key".into(),
+            object_type: Some(kind),
+            columns,
+            indexes: Vec::<ObjectIndex>::new(),
+            foreign_keys: Vec::new(),
+            ddl,
+        })
     }
 
     async fn redis_scan(

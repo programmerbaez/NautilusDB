@@ -34,21 +34,24 @@ test('árbol del explorador con flechas, Inicio/Fin y confirmación de borrado',
   const tree = page.getByRole('tree', { name: 'Objetos de Tienda' });
   await expect(tree).toBeVisible();
   const items = tree.getByRole('treeitem');
-  await expect(items).toHaveCount(6);
+  await expect(items).toHaveCount(7);
   await expect(items.nth(0)).toContainText('public');
-  await expect(items.nth(1)).toContainText('orders');
-  await expect(items.nth(4)).toContainText('analytics');
+  await expect(items.nth(1)).toContainText('Tablas');
+  await expect(items.nth(2)).toContainText('orders');
+  await expect(items.nth(6)).toContainText('analytics');
 
-  await items.nth(1).focus();
+  await items.nth(2).focus();
   await page.keyboard.press('ArrowDown');
-  await expect(items.nth(2)).toBeFocused();
+  await expect(items.nth(3)).toBeFocused();
   await page.keyboard.press('End');
-  await expect(items.nth(5)).toBeFocused();
+  await expect(items.nth(6)).toBeFocused();
   await page.keyboard.press('Home');
   await expect(items.nth(0)).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(items.nth(0)).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(items.nth(1)).toBeFocused();
+  await items.nth(2).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('grid')).toBeVisible();
 
