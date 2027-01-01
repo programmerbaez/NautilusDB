@@ -16,8 +16,8 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{
-        hex_decode, iso_datetime, paginated_sql, single_statement, split_statements, Cell,
-        CellKind, ColumnMeta, Page, QueryResult,
+        hex_decode, iso_datetime, paginated_sql_with, single_statement_with, split_statements_with,
+        Cell, CellKind, ColumnMeta, Page, QueryResult, SqlDialect,
     },
     tls::TlsMaterial,
     transfer::{self, ImportFailure, TableColumn},
@@ -133,12 +133,12 @@ impl PostgresDriver {
         ctx: &QueryContext,
     ) -> Result<QueryResult> {
         ctx.check()?;
-        let pageable = single_statement(query);
+        let pageable = single_statement_with(query, SqlDialect::Postgresql);
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
         }
         if page == 0 {
-            let statements = split_statements(query);
+            let statements = split_statements_with(query, SqlDialect::Postgresql);
             if statements.len() > 1 {
                 let mut results = Vec::with_capacity(statements.len());
                 for statement in statements {
@@ -149,7 +149,7 @@ impl PostgresDriver {
                 return Ok(QueryResult::Multi { results });
             }
         }
-        if let Some(sql) = paginated_sql(query, page, page_size) {
+        if let Some(sql) = paginated_sql_with(query, page, page_size, SqlDialect::Postgresql) {
             match self
                 .run_page(&sql, page, page_size, true, pageable, ctx)
                 .await

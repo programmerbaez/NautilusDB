@@ -34,10 +34,27 @@ export function mockTauri(options: MockOptions = {}) {
         text = newline < 0 ? '' : text.slice(newline + 1);
         continue;
       }
+      if (text.startsWith('#')) {
+        const newline = text.indexOf('\n');
+        text = newline < 0 ? '' : text.slice(newline + 1);
+        continue;
+      }
       if (text.startsWith('/*')) {
-        const end = text.indexOf('*/', 2);
-        if (end < 0) return true;
-        text = text.slice(end + 2);
+        let depth = 1;
+        let i = 2;
+        while (i < text.length && depth > 0) {
+          if (text[i] === '/' && text[i + 1] === '*') {
+            depth += 1;
+            i += 2;
+          } else if (text[i] === '*' && text[i + 1] === '/') {
+            depth -= 1;
+            i += 2;
+          } else {
+            i += 1;
+          }
+        }
+        if (depth > 0) return true;
+        text = text.slice(i);
         continue;
       }
       return false;
@@ -48,11 +65,17 @@ export function mockTauri(options: MockOptions = {}) {
     const statements: string[] = [];
     let start = 0;
     let i = 0;
+    let depth = 0;
     while (i < query.length) {
       const ch = query[i];
       if (ch === "'" || ch === '"' || ch === '`') {
+        const backslash = ch !== '`';
         i += 1;
         while (i < query.length) {
+          if (backslash && query[i] === '\\') {
+            i += 2;
+            continue;
+          }
           if (query[i] === ch) {
             if (query[i + 1] === ch) {
               i += 2;
@@ -65,18 +88,58 @@ export function mockTauri(options: MockOptions = {}) {
         }
         continue;
       }
+      if (ch === '[') {
+        i += 1;
+        while (i < query.length && query[i] !== ']') i += 1;
+        if (i < query.length) i += 1;
+        continue;
+      }
+      if (ch === '$' && (i === 0 || !/[A-Za-z0-9_$]/.test(query[i - 1]))) {
+        const tag = query.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
+        if (tag) {
+          const delimiter = tag[0];
+          const end = query.indexOf(delimiter, i + delimiter.length);
+          i = end < 0 ? query.length : end + delimiter.length;
+          continue;
+        }
+      }
       if (ch === '-' && query[i + 1] === '-') {
         i += 2;
         while (i < query.length && query[i] !== '\n') i += 1;
         continue;
       }
-      if (ch === '/' && query[i + 1] === '*') {
-        i += 2;
-        while (i < query.length && !(query[i] === '*' && query[i + 1] === '/')) i += 1;
-        i = i + 1 < query.length ? i + 2 : query.length;
+      if (ch === '#') {
+        i += 1;
+        while (i < query.length && query[i] !== '\n') i += 1;
         continue;
       }
-      if (ch === ';') {
+      if (ch === '/' && query[i + 1] === '*') {
+        let level = 1;
+        i += 2;
+        while (i < query.length && level > 0) {
+          if (query[i] === '/' && query[i + 1] === '*') {
+            level += 1;
+            i += 2;
+          } else if (query[i] === '*' && query[i + 1] === '/') {
+            level -= 1;
+            i += 2;
+          } else {
+            i += 1;
+          }
+        }
+        continue;
+      }
+      if (ch === '(') {
+        depth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ')') {
+        depth = Math.max(0, depth - 1);
+        i += 1;
+        continue;
+      }
+      if (ch === ';' && depth === 0) {
         const part = query.slice(start, i).trim();
         if (part && !isSqlTrivia(part)) statements.push(part);
         start = i + 1;
@@ -2424,6 +2487,16 @@ export function mockTauri(options: MockOptions = {}) {
             ],
             affected: 0,
             hasMore: false
+          };
+        }
+        if (/^\s*select\s+';'\s+(?:as\s+)?sep\b/i.test(query)) {
+          return {
+            type: 'table',
+            columns: [{ name: 'sep', typeName: 'text', kind: 'text' }],
+            rows: [[{ kind: 'text', value: ';' }]],
+            affected: 0,
+            hasMore: false,
+            edit: null
           };
         }
         if (/^\s*select\s+(?!\*)[\s\S]*\bfrom\s+(?:public\.)?orders\b/i.test(query)) {

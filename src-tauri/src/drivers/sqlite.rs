@@ -16,8 +16,8 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine},
     query::{
-        iso_datetime, paginated_sql, single_statement, split_statements, Cell, CellKind,
-        ColumnMeta, Page, QueryResult,
+        iso_datetime, paginated_sql_with, single_statement_with, split_statements_with, Cell,
+        CellKind, ColumnMeta, Page, QueryResult, SqlDialect,
     },
     transfer::{self, ImportFailure, TableColumn},
 };
@@ -110,12 +110,12 @@ impl SqliteDriver {
         ctx: &QueryContext,
     ) -> Result<QueryResult> {
         ctx.check()?;
-        let pageable = single_statement(query);
+        let pageable = single_statement_with(query, SqlDialect::Sqlite);
         if page > 0 && !pageable {
             return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
         }
         if page == 0 {
-            let statements = split_statements(query);
+            let statements = split_statements_with(query, SqlDialect::Sqlite);
             if statements.len() > 1 {
                 let mut results = Vec::with_capacity(statements.len());
                 for statement in statements {
@@ -126,7 +126,7 @@ impl SqliteDriver {
                 return Ok(QueryResult::Multi { results });
             }
         }
-        if let Some(sql) = paginated_sql(query, page, page_size) {
+        if let Some(sql) = paginated_sql_with(query, page, page_size, SqlDialect::Sqlite) {
             match self
                 .run_page(&sql, page, page_size, true, pageable, ctx)
                 .await
@@ -872,6 +872,92 @@ mod tests {
             assert_eq!(has_more, page < 2);
         }
         assert_eq!(ids, (1..=250).collect::<Vec<_>>());
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn script_multi_sentencia_devuelve_resultados_independientes() {
+        let (driver, path) = seeded().await;
+        let result = driver
+            .execute_query(
+                "SELECT ';' AS sep; INSERT INTO items (id, label) VALUES (1001, 'nueva'); \
+                 SELECT id, label FROM items WHERE id = 1001;",
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+        let QueryResult::Multi { results } = result else {
+            panic!("se esperaba un resultado múltiple");
+        };
+        assert_eq!(results.len(), 3);
+
+        let QueryResult::Table {
+            columns,
+            rows,
+            affected,
+            ..
+        } = &results[0]
+        else {
+            panic!("se esperaba la primera consulta");
+        };
+        assert_eq!(
+            columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["sep"]
+        );
+        assert_eq!(rows, &vec![vec![Cell::text(";")]]);
+        assert_eq!(*affected, 0);
+
+        let QueryResult::Table {
+            columns,
+            rows,
+            affected,
+            ..
+        } = &results[1]
+        else {
+            panic!("se esperaba el insert");
+        };
+        assert!(columns.is_empty());
+        assert!(rows.is_empty());
+        assert_eq!(*affected, 1);
+
+        let QueryResult::Table {
+            columns,
+            rows,
+            affected,
+            ..
+        } = &results[2]
+        else {
+            panic!("se esperaba la segunda consulta");
+        };
+        assert_eq!(
+            columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["id", "label"]
+        );
+        assert_eq!(rows, &vec![vec![Cell::number("1001"), Cell::text("nueva")]]);
+        assert_eq!(*affected, 0);
+
+        let single = driver
+            .execute_query("SELECT ';' AS sep", 0, 100)
+            .await
+            .unwrap();
+        let QueryResult::Table {
+            columns,
+            rows,
+            has_more,
+            ..
+        } = single
+        else {
+            panic!("se esperaba una tabla paginable");
+        };
+        assert_eq!(
+            columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["sep"]
+        );
+        assert_eq!(rows, vec![vec![Cell::text(";")]]);
+        assert!(!has_more);
+
         driver.disconnect().await;
         let _ = std::fs::remove_file(path);
     }

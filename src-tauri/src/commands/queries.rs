@@ -8,8 +8,8 @@ use crate::{
     edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
-    profiles::{self, ConnectionProfile},
-    query::{split_statements, valid_page_size, ColumnMeta, QueryResult},
+    profiles::{self, ConnectionProfile, Engine},
+    query::{split_statements_with, valid_page_size, ColumnMeta, QueryResult, SqlDialect},
     readonly,
     state::AppState,
     transfer,
@@ -81,7 +81,13 @@ pub async fn execute_query(
         if matches!(result, QueryResult::Table { .. }) {
             fill_edit(&driver, &query, &mut result).await;
         } else if let QueryResult::Multi { results } = &mut result {
-            let statements = split_statements(&query);
+            let dialect = match profile.engine {
+                Engine::Postgresql => SqlDialect::Postgresql,
+                Engine::Mariadb => SqlDialect::Mysql,
+                Engine::Sqlite => SqlDialect::Sqlite,
+                _ => SqlDialect::Generic,
+            };
+            let statements = split_statements_with(&query, dialect);
             for (index, child) in results.iter_mut().enumerate() {
                 if let Some(statement) = statements.get(index) {
                     fill_edit(&driver, statement, child).await;

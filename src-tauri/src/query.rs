@@ -230,28 +230,58 @@ pub fn iso_datetime(raw: &str, with_timezone: bool) -> String {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlDialect {
+    Generic,
+    Postgresql,
+    Mysql,
+    Sqlite,
+}
+
+impl SqlDialect {
+    fn hash_comments(self) -> bool {
+        matches!(self, Self::Generic | Self::Mysql)
+    }
+
+    fn nested_block_comments(self) -> bool {
+        matches!(self, Self::Generic | Self::Postgresql)
+    }
+
+    fn dollar_quoting(self) -> bool {
+        matches!(self, Self::Generic | Self::Postgresql)
+    }
+}
+
 /// Varias sentencias no se pueden repetir de forma segura para paginar.
 /// Los punto y coma dentro de literales o comentarios no cuentan.
 pub fn single_statement(query: &str) -> bool {
-    match first_statement_end(query) {
+    single_statement_with(query, SqlDialect::Generic)
+}
+
+pub fn single_statement_with(query: &str, dialect: SqlDialect) -> bool {
+    match first_statement_end(query, dialect) {
         None => true,
-        Some(end) => is_trivia(&query[end + 1..]),
+        Some(end) => is_trivia(&query[end + 1..], dialect),
     }
 }
 
 /// Divide un script en sentencias no vacías, respetando literales y comentarios.
-pub fn split_statements(mut query: &str) -> Vec<&str> {
+pub fn split_statements(query: &str) -> Vec<&str> {
+    split_statements_with(query, SqlDialect::Generic)
+}
+
+pub fn split_statements_with(mut query: &str, dialect: SqlDialect) -> Vec<&str> {
     let mut statements = Vec::new();
     loop {
-        let Some(end) = first_statement_end(query) else {
+        let Some(end) = first_statement_end(query, dialect) else {
             let part = query.trim();
-            if !part.is_empty() && !is_trivia(part) {
+            if !part.is_empty() && !is_trivia(part, dialect) {
                 statements.push(part);
             }
             return statements;
         };
         let part = query[..end].trim();
-        if !part.is_empty() && !is_trivia(part) {
+        if !part.is_empty() && !is_trivia(part, dialect) {
             statements.push(part);
         }
         query = &query[end + 1..];
@@ -261,13 +291,22 @@ pub fn split_statements(mut query: &str) -> Vec<&str> {
 /// Envuelve una única sentencia SELECT para que el motor aplique LIMIT/OFFSET.
 /// Devuelve `None` para sentencias no SELECT, múltiples o que empiezan por otra construcción.
 pub fn paginated_sql(query: &str, page: usize, page_size: usize) -> Option<String> {
-    if !single_statement(query) {
+    paginated_sql_with(query, page, page_size, SqlDialect::Generic)
+}
+
+pub fn paginated_sql_with(
+    query: &str,
+    page: usize,
+    page_size: usize,
+    dialect: SqlDialect,
+) -> Option<String> {
+    if !single_statement_with(query, dialect) {
         return None;
     }
     let trimmed = query.trim();
-    let end = first_statement_end(trimmed).unwrap_or(trimmed.len());
+    let end = first_statement_end(trimmed, dialect).unwrap_or(trimmed.len());
     let body = trimmed[..end].trim_end();
-    if !starts_with_select(body) {
+    if !starts_with_select(body, dialect) {
         return None;
     }
     let limit = page_size.saturating_add(1);
@@ -277,7 +316,7 @@ pub fn paginated_sql(query: &str, page: usize, page_size: usize) -> Option<Strin
     ))
 }
 
-fn starts_with_select(sql: &str) -> bool {
+fn starts_with_select(sql: &str, dialect: SqlDialect) -> bool {
     let mut rest = sql;
     loop {
         rest = rest.trim_start();
@@ -285,14 +324,21 @@ fn starts_with_select(sql: &str) -> bool {
             rest = next.split_once('\n').map_or("", |(_, right)| right);
             continue;
         }
-        if let Some(next) = rest.strip_prefix("/*") {
-            match next.split_once("*/") {
-                Some((_, right)) => {
-                    rest = right;
-                    continue;
-                }
-                None => return false,
+        if dialect.hash_comments() {
+            if let Some(next) = rest.strip_prefix('#') {
+                rest = next.split_once('\n').map_or("", |(_, right)| right);
+                continue;
             }
+        }
+        if rest.starts_with("/*") {
+            let bytes = rest.as_bytes();
+            let end = skip_block_comment(bytes, 0, dialect.nested_block_comments());
+            let closed = end >= 2 && bytes[end - 2] == b'*' && bytes[end - 1] == b'/';
+            if !closed {
+                return false;
+            }
+            rest = &rest[end..];
+            continue;
         }
         break;
     }
@@ -304,54 +350,153 @@ fn starts_with_select(sql: &str) -> bool {
             .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
 }
 
-/// Posición del primer `;` fuera de literales (`'...'`, `"..."`, `` `...` ``) y comentarios.
-fn first_statement_end(sql: &str) -> Option<usize> {
-    let bytes = sql.as_bytes();
-    let mut i = 0;
-    let mut quote: Option<u8> = None;
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    is_identifier_byte(byte) || !byte.is_ascii()
+}
+
+fn is_escape_string_prefix(bytes: &[u8], quote: usize) -> bool {
+    quote > 0
+        && matches!(bytes[quote - 1], b'E' | b'e')
+        && (quote < 2 || !is_word_byte(bytes[quote - 2]))
+}
+
+fn skip_quoted(bytes: &[u8], start: usize, quote: u8, backslash: bool) -> usize {
+    let mut i = start + 1;
     while i < bytes.len() {
         let byte = bytes[i];
-        if let Some(q) = quote {
-            if byte == q {
-                if i + 1 < bytes.len() && bytes[i + 1] == q {
-                    i += 2;
-                    continue;
-                }
-                quote = None;
-            }
-            i += 1;
+        if backslash && byte == b'\\' {
+            i = (i + 2).min(bytes.len());
             continue;
         }
+        if byte == quote {
+            if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize, nested: bool) -> usize {
+    let mut i = start + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        if nested && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn dollar_delimiter(bytes: &[u8], start: usize) -> Option<&[u8]> {
+    let mut j = start + 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'$' {
+        return None;
+    }
+    if j > start + 1 && bytes[start + 1].is_ascii_digit() {
+        return None;
+    }
+    Some(&bytes[start..=j])
+}
+
+fn can_start_dollar(bytes: &[u8], index: usize) -> bool {
+    index == 0 || !is_word_byte(bytes[index - 1])
+}
+
+/// Posición del primer `;` de nivel superior fuera de literales, identificadores,
+/// comentarios y bloques dollar-quoted.
+fn first_statement_end(sql: &str, dialect: SqlDialect) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut depth = 0usize;
+    while i < len {
+        let byte = bytes[i];
         match byte {
-            b'\'' | b'"' | b'`' => {
-                quote = Some(byte);
+            b'\'' => {
+                let backslash = matches!(dialect, SqlDialect::Generic | SqlDialect::Mysql)
+                    || (dialect == SqlDialect::Postgresql && is_escape_string_prefix(bytes, i));
+                i = skip_quoted(bytes, i, b'\'', backslash);
+            }
+            b'"' => {
+                let backslash = matches!(dialect, SqlDialect::Generic | SqlDialect::Mysql);
+                i = skip_quoted(bytes, i, b'"', backslash);
+            }
+            b'`' => i = skip_quoted(bytes, i, b'`', false),
+            b'[' if matches!(dialect, SqlDialect::Generic | SqlDialect::Sqlite) => {
+                i += 1;
+                while i < len && bytes[i] != b']' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < len && bytes[i + 1] == b'-' => {
+                i = skip_line_comment(bytes, i + 2);
+            }
+            b'#' if dialect.hash_comments() => {
+                i = skip_line_comment(bytes, i + 1);
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                i = skip_block_comment(bytes, i, dialect.nested_block_comments());
+            }
+            b'$' if dialect.dollar_quoting() && can_start_dollar(bytes, i) => {
+                let Some(delimiter) = dollar_delimiter(bytes, i) else {
+                    i += 1;
+                    continue;
+                };
+                let mut j = i + delimiter.len();
+                let mut end = len;
+                while j + delimiter.len() <= len {
+                    if &bytes[j..j + delimiter.len()] == delimiter {
+                        end = j + delimiter.len();
+                        break;
+                    }
+                    j += 1;
+                }
+                i = end;
+            }
+            b'(' => {
+                depth += 1;
                 i += 1;
             }
-            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
             }
-            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = if i + 1 < bytes.len() {
-                    i + 2
-                } else {
-                    bytes.len()
-                };
-            }
-            b';' => return Some(i),
+            b';' if depth == 0 => return Some(i),
             _ => i += 1,
         }
     }
     None
 }
 
-fn is_trivia(mut rest: &str) -> bool {
+fn is_trivia(mut rest: &str, dialect: SqlDialect) -> bool {
     loop {
         rest = rest.trim_start();
         if rest.is_empty() {
@@ -365,14 +510,19 @@ fn is_trivia(mut rest: &str) -> bool {
             rest = next.split_once('\n').map_or("", |(_, right)| right);
             continue;
         }
-        if let Some(next) = rest.strip_prefix("/*") {
-            match next.split_once("*/") {
-                Some((_, right)) => {
-                    rest = right;
-                    continue;
-                }
-                None => return true,
+        if dialect.hash_comments() {
+            if let Some(next) = rest.strip_prefix('#') {
+                rest = next.split_once('\n').map_or("", |(_, right)| right);
+                continue;
             }
+        }
+        if rest.starts_with("/*") {
+            let end = skip_block_comment(rest.as_bytes(), 0, dialect.nested_block_comments());
+            if end >= rest.len() {
+                return true;
+            }
+            rest = &rest[end..];
+            continue;
         }
         return false;
     }
@@ -445,6 +595,77 @@ mod tests {
             vec!["SELECT 1 /* ; */", "SELECT 2"]
         );
         assert!(split_statements(" ; -- nada\n/* x */ ").is_empty());
+    }
+
+    #[test]
+    fn ignora_punto_y_coma_en_dollar_quoting_postgresql() {
+        let pg = SqlDialect::Postgresql;
+        assert!(single_statement_with("SELECT $$;$$ AS sep", pg));
+        assert!(single_statement_with(
+            "SELECT $tag$; SELECT 2$tag$ AS sep",
+            pg
+        ));
+        assert!(!single_statement_with("SELECT $$a$$; SELECT 2", pg));
+        assert!(!single_statement_with(
+            "DO $body$ BEGIN PERFORM 1; PERFORM 2; END $body$; SELECT 1",
+            pg
+        ));
+        assert_eq!(
+            split_statements_with("DO $body$ BEGIN PERFORM 1; END $body$; SELECT 2", pg),
+            vec!["DO $body$ BEGIN PERFORM 1; END $body$", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with("SELECT $a$uno;dos$a$ AS v; SELECT 2", pg),
+            vec!["SELECT $a$uno;dos$a$ AS v", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with("SELECT $1; SELECT 2", pg),
+            vec!["SELECT $1", "SELECT 2"]
+        );
+        assert!(paginated_sql_with("SELECT $$;$$ AS sep;", 0, 100, pg).is_some());
+    }
+
+    #[test]
+    fn respeta_escapes_y_comentarios_segun_dialecto() {
+        let pg = SqlDialect::Postgresql;
+        let mysql = SqlDialect::Mysql;
+        let sqlite = SqlDialect::Sqlite;
+
+        assert_eq!(
+            split_statements_with(r"SELECT E'it\'s;x'; SELECT 2", pg),
+            vec![r"SELECT E'it\'s;x'", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with(r"SELECT 'C:\'; SELECT 2", pg),
+            vec![r"SELECT 'C:\'", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with("SELECT 1 /* a /* ; */ b */; SELECT 2", pg),
+            vec!["SELECT 1 /* a /* ; */ b */", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with(r"SELECT 'it\'s;' AS v; SELECT 2", mysql),
+            vec![r"SELECT 'it\'s;' AS v", "SELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with("SELECT 1; # c ; x\nSELECT 2", mysql),
+            vec!["SELECT 1", "# c ; x\nSELECT 2"]
+        );
+        assert_eq!(
+            split_statements_with("SELECT [a;b] FROM t; SELECT 2", sqlite),
+            vec!["SELECT [a;b] FROM t", "SELECT 2"]
+        );
+        for dialect in [
+            SqlDialect::Generic,
+            SqlDialect::Postgresql,
+            SqlDialect::Mysql,
+            SqlDialect::Sqlite,
+        ] {
+            assert!(single_statement_with("SELECT ';' AS sep", dialect));
+            assert!(single_statement_with("SELECT \"a;b\" FROM t", dialect));
+            assert!(single_statement_with("SELECT 1 /* ; */", dialect));
+            assert!(paginated_sql_with("SELECT ';' AS sep;", 0, 100, dialect).is_some());
+        }
     }
 
     #[test]

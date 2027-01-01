@@ -97,6 +97,54 @@ fn table_rows(result: QueryResult) -> Vec<Vec<Cell>> {
     }
 }
 
+fn expect_table(result: &QueryResult) -> (&[nautilusdb_lib::query::ColumnMeta], &[Vec<Cell>], u64) {
+    match result {
+        QueryResult::Table {
+            columns,
+            rows,
+            affected,
+            ..
+        } => (columns, rows, *affected),
+        other => panic!(
+            "se esperaba un resultado tabular, se obtuvo {}",
+            serde_json::to_string(other).unwrap_or_default()
+        ),
+    }
+}
+
+async fn assert_multi_script(driver: &Arc<dyn DatabaseDriver>, qualified: &str) {
+    let script = format!(
+        "SELECT ';' AS sep; INSERT INTO {qualified} (id, label) VALUES (1, 'nueva'); \
+         SELECT id, label FROM {qualified} WHERE id = 1;"
+    );
+    let result = driver.execute_query(&script, 0, 100).await.unwrap();
+    let QueryResult::Multi { results } = result else {
+        panic!("se esperaba un resultado múltiple para {qualified}");
+    };
+    assert_eq!(results.len(), 3);
+
+    let (columns, rows, affected) = expect_table(&results[0]);
+    assert_eq!(
+        columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["sep"]
+    );
+    assert_eq!(rows, &vec![vec![Cell::text(";")]]);
+    assert_eq!(affected, 0);
+
+    let (columns, rows, affected) = expect_table(&results[1]);
+    assert!(columns.is_empty());
+    assert!(rows.is_empty());
+    assert_eq!(affected, 1);
+
+    let (columns, rows, affected) = expect_table(&results[2]);
+    assert_eq!(
+        columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["id", "label"]
+    );
+    assert_eq!(rows, &vec![vec![Cell::number("1"), Cell::text("nueva")]]);
+    assert_eq!(affected, 0);
+}
+
 #[tokio::test]
 async fn postgresql_cambia_entre_dos_bases_y_lista_varios_esquemas() {
     if !enabled() {
@@ -276,4 +324,107 @@ async fn mariadb_cambia_entre_dos_bases_y_califica_base_y_esquema() {
     second.ping().await.unwrap();
     second.disconnect().await;
     first.disconnect().await;
+}
+
+#[tokio::test]
+async fn postgresql_script_multi_sentencia_y_select_punto_y_coma() {
+    if !enabled() {
+        eprintln!(
+            "Prueba de integración multidatabase PostgreSQL omitida: define NAUTILUSDB_MULTIDB_TEST=1."
+        );
+        return;
+    }
+    let port = port("NAUTILUSDB_MULTIDB_POSTGRES_PORT", 55433);
+    let profile = profile(Engine::Postgresql, port, "shop");
+    let driver = open(&profile).await;
+    let table = format!("multi_script_{}", uuid::Uuid::new_v4().simple());
+    let qualified = format!("public.{table}");
+    driver
+        .execute_query(
+            &format!("CREATE TABLE {qualified} (id integer primary key, label text not null)"),
+            0,
+            100,
+        )
+        .await
+        .unwrap();
+
+    assert_multi_script(&driver, &qualified).await;
+
+    let quoted = driver
+        .execute_query(
+            "SELECT $$;$$ AS sep, $tag$; SELECT 2$tag$ AS tagged;",
+            0,
+            100,
+        )
+        .await
+        .unwrap();
+    let (columns, rows, affected) = expect_table(&quoted);
+    assert_eq!(
+        columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        vec!["sep", "tagged"]
+    );
+    assert_eq!(rows, &vec![vec![Cell::text(";"), Cell::text("; SELECT 2")]]);
+    assert_eq!(affected, 0);
+
+    let paired = driver
+        .execute_query("SELECT $$;$$ AS sep; SELECT 2 AS two;", 0, 100)
+        .await
+        .unwrap();
+    let QueryResult::Multi { results } = paired else {
+        panic!("se esperaba un resultado múltiple con dollar quoting");
+    };
+    assert_eq!(results.len(), 2);
+    assert_eq!(expect_table(&results[0]).1, &vec![vec![Cell::text(";")]]);
+    assert_eq!(expect_table(&results[1]).1, &vec![vec![Cell::number("2")]]);
+
+    driver
+        .execute_query(&format!("DROP TABLE {qualified}"), 0, 100)
+        .await
+        .unwrap();
+    driver.disconnect().await;
+}
+
+#[tokio::test]
+async fn mariadb_script_multi_sentencia_y_select_punto_y_coma() {
+    if !enabled() {
+        eprintln!(
+            "Prueba de integración multidatabase MariaDB omitida: define NAUTILUSDB_MULTIDB_TEST=1."
+        );
+        return;
+    }
+    let port = port("NAUTILUSDB_MULTIDB_MYSQL_PORT", 53307);
+    let profile = profile(Engine::Mariadb, port, "billing");
+    let driver = open(&profile).await;
+    let table = format!("multi_script_{}", uuid::Uuid::new_v4().simple());
+    let qualified = format!("billing.{table}");
+    driver
+        .execute_query(
+            &format!("CREATE TABLE {qualified} (id INT PRIMARY KEY, label VARCHAR(50) NOT NULL)"),
+            0,
+            100,
+        )
+        .await
+        .unwrap();
+
+    assert_multi_script(&driver, &qualified).await;
+
+    let escaped = driver
+        .execute_query(r"SELECT 'it\'s;' AS v; SELECT 2 AS two;", 0, 100)
+        .await
+        .unwrap();
+    let QueryResult::Multi { results } = escaped else {
+        panic!("se esperaba un resultado múltiple con escape de cadena");
+    };
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        expect_table(&results[0]).1,
+        &vec![vec![Cell::text("it's;")]]
+    );
+    assert_eq!(expect_table(&results[1]).1, &vec![vec![Cell::number("2")]]);
+
+    driver
+        .execute_query(&format!("DROP TABLE {qualified}"), 0, 100)
+        .await
+        .unwrap();
+    driver.disconnect().await;
 }

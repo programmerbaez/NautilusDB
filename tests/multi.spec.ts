@@ -51,3 +51,31 @@ test('varias sentencias muestran subpestañas de resultados con teclado y sin pa
   await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
   await expect(panel.getByRole('grid')).toHaveAttribute('aria-colcount', '5');
 });
+
+test('script con SELECT punto y coma, INSERT y SELECT muestra un resultado por sentencia', async ({
+  page
+}) => {
+  await openApp(page);
+  await openWorkspace(page);
+  await runQuery(
+    page,
+    "SELECT ';' AS sep; INSERT INTO orders (id, cliente) VALUES (99, 'Nueva'); SELECT * FROM customers;"
+  );
+
+  const tablist = page.getByRole('tablist', { name: 'Resultados del script' });
+  const tabs = tablist.getByRole('tab');
+  await expect(tabs).toHaveCount(3);
+
+  const first = page.getByRole('tabpanel', { name: 'Resultado 1' });
+  await expect(first.getByRole('grid')).toHaveAttribute('aria-colcount', '1');
+  await expect(first.getByText(';', { exact: true }).first()).toBeVisible();
+
+  await tabs.nth(1).click();
+  const second = page.getByRole('tabpanel', { name: 'Resultado 2' });
+  await expect(second.getByText('Filas afectadas: 3.')).toBeVisible();
+
+  await tabs.nth(2).click();
+  const third = page.getByRole('tabpanel', { name: 'Resultado 3' });
+  await expect(third.getByRole('grid')).toHaveAttribute('aria-colcount', '4');
+  await expect(third.getByText('ana@example.com')).toBeVisible();
+});
