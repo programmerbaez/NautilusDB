@@ -70,8 +70,11 @@ export const executeQuery = (
   query: string,
   page: number,
   pageSize: number,
-  timeoutSecs: number
-) => invoke<QueryResult>('execute_query', { id, query, page, pageSize, timeoutSecs });
+  timeoutSecs: number,
+  queryId: string
+) => invoke<QueryResult>('execute_query', { id, query, page, pageSize, timeoutSecs, queryId });
+export const cancelQuery = (queryId: string) =>
+  invoke<boolean>('cancel_query', { queryId });
 export const defaultQuery = (id: string, schema: string, name: string) =>
   invoke<string>('default_query', { id, schema, name });
 export const importSql = (id: string, path: string) => invoke<number>('import_sql', { id, path });

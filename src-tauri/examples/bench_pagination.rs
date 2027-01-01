@@ -420,6 +420,7 @@ async fn bench_sqlite(settings: &Settings) -> BenchResult<()> {
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     };
     let driver = connect(&profile, None, None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
@@ -515,6 +516,7 @@ async fn bench_postgres(settings: &Settings) -> BenchResult<()> {
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     };
     let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
@@ -616,6 +618,7 @@ async fn bench_mysql(settings: &Settings) -> BenchResult<()> {
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     };
     let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";

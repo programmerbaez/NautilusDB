@@ -67,6 +67,7 @@ pub fn run() {
             connections::select_database,
             queries::import_sql,
             queries::execute_query,
+            queries::cancel_query,
             queries::default_query,
             queries::redis_scan,
             queries::redis_select_database,

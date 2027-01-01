@@ -298,6 +298,8 @@ const esMessages = {
   'connection.color.purple': 'Morado',
   'connection.color.slate': 'Gris',
   'connection.order': 'Orden',
+  'connection.timeout': 'Tiempo de espera (segundos)',
+  'connection.timeoutHint': 'Entre 1 y 600 segundos; por defecto 60.',
   'connection.testing': 'Conectando…',
   'connection.testOk': 'Conexión correcta.',
   'connection.test': 'Probar',
@@ -355,6 +357,8 @@ const esMessages = {
   'profileImport.readOnly': 'Solo lectura',
   'profileImport.empty': 'La exportación no contiene perfiles.',
   'workspace.run': 'Ejecutar',
+  'workspace.stop': 'Detener',
+  'workspace.stopTitle': 'Cancelar la consulta en curso',
   'workspace.format': 'Formatear',
   'workspace.formatTitle': 'Formatear SQL (Ctrl/Cmd + Mayús + F)',
   'workspace.comment': 'Comentar',
@@ -962,6 +966,8 @@ const enMessages: Record<MessageKey, string> = {
   'connection.color.purple': 'Purple',
   'connection.color.slate': 'Slate',
   'connection.order': 'Order',
+  'connection.timeout': 'Query timeout (seconds)',
+  'connection.timeoutHint': 'Between 1 and 600 seconds; defaults to 60.',
   'connection.testing': 'Connecting…',
   'connection.testOk': 'Connection successful.',
   'connection.test': 'Test',
@@ -1019,6 +1025,8 @@ const enMessages: Record<MessageKey, string> = {
   'profileImport.readOnly': 'Read-only',
   'profileImport.empty': 'The export contains no profiles.',
   'workspace.run': 'Run',
+  'workspace.stop': 'Stop',
+  'workspace.stopTitle': 'Cancel the running query',
   'workspace.format': 'Format',
   'workspace.formatTitle': 'Format SQL (Ctrl/Cmd + Shift + F)',
   'workspace.comment': 'Comment',
@@ -1673,6 +1681,7 @@ export const errorCodes = [
   'ssh',
   'ssh-host-unknown',
   'ssh-host-changed',
+  'cancelled',
   'timeout',
   'driver',
   'invalid',
@@ -1714,6 +1723,10 @@ const esErrors: Record<ErrorCodeKey, ErrorEntry> = {
   'ssh-host-changed': {
     title: 'Clave del servidor SSH cambiada',
     action: 'La clave registrada en known_hosts no coincide con la del servidor; verifica el servidor y resuelve la entrada manualmente antes de continuar.'
+  },
+  cancelled: {
+    title: 'Consulta cancelada',
+    action: 'Vuelve a ejecutar la consulta cuando quieras o ajusta los datos antes de reintentar.'
   },
   timeout: {
     title: 'Tiempo de espera agotado',
@@ -1767,6 +1780,10 @@ const enErrors: Record<ErrorCodeKey, ErrorEntry> = {
   'ssh-host-changed': {
     title: 'SSH server key changed',
     action: 'The key recorded in known_hosts does not match the server key; verify the server and resolve the entry manually before continuing.'
+  },
+  cancelled: {
+    title: 'Query cancelled',
+    action: 'Run the query again when you want or adjust the data before retrying.'
   },
   timeout: {
     title: 'Request timed out',
@@ -1833,6 +1850,7 @@ const enBackend: BackendTranslations = {
       'This engine does not support changing the database.',
     'La consulta superó los 60 segundos.': 'The query timed out after 60 seconds.',
     'Tiempo de espera no válido (1 a 600 segundos).': 'Invalid timeout (1 to 600 seconds).',
+    'La consulta fue cancelada por el usuario.': 'The query was cancelled by the user.',
     'El archivo supera los 50 MB.': 'The file exceeds 50 MB.',
     'Filtro de MongoDB no válido.': 'Invalid MongoDB filter.',
     'Indica "database" en la consulta.': 'Specify "database" in the query.',

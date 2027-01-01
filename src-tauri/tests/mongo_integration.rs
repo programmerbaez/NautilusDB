@@ -46,6 +46,7 @@ async fn mongo_driver(database: &str, read_only: bool) -> Arc<dyn DatabaseDriver
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     };
     connect(&profile, None, None, None).await.unwrap()
 }

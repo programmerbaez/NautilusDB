@@ -55,6 +55,7 @@ fn profile(engine: Engine, port: u16, database: &str) -> ConnectionProfile {
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     }
 }
 

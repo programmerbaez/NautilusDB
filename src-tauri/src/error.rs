@@ -10,6 +10,7 @@ pub enum ErrorCode {
     SshHostUnknown,
     SshHostChanged,
     Timeout,
+    Cancelled,
     Driver,
     Invalid,
     ReadOnly,
@@ -37,6 +38,7 @@ impl ErrorCode {
             Self::SshHostUnknown => "ssh-host-unknown",
             Self::SshHostChanged => "ssh-host-changed",
             Self::Timeout => "timeout",
+            Self::Cancelled => "cancelled",
             Self::Driver => "driver",
             Self::Invalid => "invalid",
             Self::ReadOnly => "readonly",
@@ -70,6 +72,9 @@ impl ErrorCode {
             Self::Timeout => Some(
                 "Comprueba la conectividad con el servidor y vuelve a intentarlo; si persiste, reduce la consulta o el tiempo de espera.",
             ),
+            Self::Cancelled => Some(
+                "Vuelve a ejecutar la consulta cuando quieras o ajusta los datos antes de reintentar.",
+            ),
             Self::Driver => Some(
                 "Revisa la consulta, los permisos del usuario y el estado del servidor de base de datos.",
             ),
@@ -96,6 +101,7 @@ impl ErrorCode {
             Self::SshHostUnknown => "Servidor SSH desconocido",
             Self::SshHostChanged => "Clave del servidor SSH cambiada",
             Self::Timeout => "Tiempo de espera agotado",
+            Self::Cancelled => "Consulta cancelada",
             Self::Driver => "Error del motor de base de datos",
             Self::Invalid => "",
             Self::ReadOnly => "Solo lectura",
@@ -118,6 +124,7 @@ pub enum AppError {
     SshHostChanged(SshHostKey),
     Storage(String),
     Timeout(String),
+    Cancelled(String),
     Update(String),
 }
 
@@ -148,6 +155,7 @@ impl AppError {
             Self::SshHostChanged(_) => ErrorCode::SshHostChanged,
             Self::Storage(_) => ErrorCode::Storage,
             Self::Timeout(_) => ErrorCode::Timeout,
+            Self::Cancelled(_) => ErrorCode::Cancelled,
             Self::Update(_) => ErrorCode::Update,
         }
     }
@@ -166,6 +174,7 @@ impl AppError {
             | Self::Ssh(message)
             | Self::Storage(message)
             | Self::Timeout(message)
+            | Self::Cancelled(message)
             | Self::Update(message) => message.clone(),
             Self::SshHostUnknown(_) => "El servidor SSH no está en known_hosts.".into(),
             Self::SshHostChanged(_) => {
@@ -345,6 +354,24 @@ mod tests {
             AppError::Update("firma inválida".into()).code(),
             ErrorCode::Update
         );
+    }
+
+    #[test]
+    fn serializes_cancelled_error_with_recoverable_action() {
+        let error = AppError::Cancelled("La consulta fue cancelada por el usuario.".into());
+        assert_eq!(error.code(), ErrorCode::Cancelled);
+        assert_eq!(error.code().as_str(), "cancelled");
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value["code"], "cancelled");
+        assert!(value["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Consulta cancelada"));
+        assert_eq!(value["detail"], "La consulta fue cancelada por el usuario.");
+        assert!(value["action"]
+            .as_str()
+            .unwrap()
+            .contains("Vuelve a ejecutar"));
     }
 
     #[test]

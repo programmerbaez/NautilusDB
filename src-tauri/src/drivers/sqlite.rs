@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use sqlx::{
@@ -5,7 +7,10 @@ use sqlx::{
     Column, Either, Executor, Row, TypeInfo, ValueRef,
 };
 
-use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex};
+use super::{
+    DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex,
+    QueryContext,
+};
 use crate::{
     edit::{self, EditValue},
     error::{AppError, Result},
@@ -97,6 +102,49 @@ impl SqliteDriver {
         Ok(Self { pool })
     }
 
+    async fn execute_query_ctx(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        ctx.check()?;
+        let pageable = single_statement(query);
+        if page > 0 && !pageable {
+            return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
+        }
+        if page == 0 {
+            let statements = split_statements(query);
+            if statements.len() > 1 {
+                let mut results = Vec::with_capacity(statements.len());
+                for statement in statements {
+                    results.push(
+                        Box::pin(self.execute_query_ctx(statement, 0, page_size, ctx)).await?,
+                    );
+                }
+                return Ok(QueryResult::Multi { results });
+            }
+        }
+        if let Some(sql) = paginated_sql(query, page, page_size) {
+            match self
+                .run_page(&sql, page, page_size, true, pageable, ctx)
+                .await
+            {
+                Ok(result) => return Ok(result),
+                Err(error) => {
+                    ctx.check()?;
+                    if !matches!(error, AppError::Database(sqlx::Error::Database(_))) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        ctx.check()?;
+        self.run_page(query, page, page_size, false, pageable, ctx)
+            .await
+    }
+
     async fn run_page(
         &self,
         sql: &str,
@@ -104,91 +152,142 @@ impl SqliteDriver {
         page_size: usize,
         server_page: bool,
         pageable: bool,
+        ctx: &QueryContext,
     ) -> Result<QueryResult> {
-        let mut connection = self.pool.acquire().await?;
-        // Al repetir para paginar se bloquean las escrituras.
-        if page > 0 {
-            (&mut *connection)
-                .execute(sqlx::raw_sql("PRAGMA query_only = ON"))
-                .await?;
-        }
-        let mut out = if server_page {
-            Page::server(page_size)
-        } else {
-            Page::new(page, page_size)
+        let mut connection = tokio::select! {
+            biased;
+            _ = ctx.cancelled() => return Err(ctx.error()),
+            connection = self.pool.acquire() => connection?,
         };
-        let outcome: std::result::Result<(), sqlx::Error> = async {
-            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
-            while let Some(item) = stream.try_next().await? {
-                match item {
-                    Either::Left(done) => out.affected += done.rows_affected(),
-                    Either::Right(row) => {
-                        if out.columns.is_empty() {
-                            out.columns = row
-                                .columns()
-                                .iter()
-                                .map(|c| sqlite_column(c.name(), c.type_info().name()))
-                                .collect();
-                        }
-                        if out.skip > 0 {
-                            out.skip -= 1;
-                            continue;
-                        }
-                        let mut values = Vec::with_capacity(row.len());
-                        for (i, column) in out.columns.iter_mut().enumerate().take(row.len()) {
-                            let raw = row.try_get_raw(i)?;
-                            let runtime = raw.type_info();
-                            let runtime_name = runtime.name().to_string();
-                            let is_null = raw.is_null();
-                            drop(raw);
-                            if !is_null && column.type_name == "NULL" {
-                                column.type_name = runtime_name.clone();
-                                column.kind = sqlite_kind(&runtime_name);
-                            }
-                            let declared = column.type_name.clone();
-                            let cell = if is_null {
-                                sqlite_cell(&declared, SqliteRaw::Null)
-                            } else {
-                                match runtime_name.as_str() {
-                                    "INTEGER" => {
-                                        let value = row.try_get_unchecked::<i64, _>(i)?;
-                                        sqlite_cell(&declared, SqliteRaw::Integer(value))
+        let flag = ctx.token().flag();
+        {
+            let mut handle = connection.lock_handle().await?;
+            handle.set_progress_handler(1000, move || !flag.load(Ordering::Relaxed));
+        }
+        let result: Result<QueryResult> = async {
+            ctx.check()?;
+            // Al repetir para paginar se bloquean las escrituras.
+            if page > 0 {
+                (&mut *connection)
+                    .execute(sqlx::raw_sql("PRAGMA query_only = ON"))
+                    .await?;
+            }
+            let mut out = if server_page {
+                Page::server(page_size)
+            } else {
+                Page::new(page, page_size)
+            };
+            let outcome: Result<()> = {
+                let run = async {
+                    let outcome: std::result::Result<(), sqlx::Error> = async {
+                        let mut stream = (&mut *connection)
+                            .fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
+                        while let Some(item) = stream.try_next().await? {
+                            match item {
+                                Either::Left(done) => out.affected += done.rows_affected(),
+                                Either::Right(row) => {
+                                    if out.columns.is_empty() {
+                                        out.columns = row
+                                            .columns()
+                                            .iter()
+                                            .map(|c| sqlite_column(c.name(), c.type_info().name()))
+                                            .collect();
                                     }
-                                    "REAL" => {
-                                        let value = row.try_get_unchecked::<f64, _>(i)?;
-                                        sqlite_cell(&declared, SqliteRaw::Float(value))
+                                    if out.skip > 0 {
+                                        out.skip -= 1;
+                                        continue;
                                     }
-                                    "TEXT" => {
-                                        let bytes = row.try_get_unchecked::<Vec<u8>, _>(i)?;
-                                        sqlite_cell(&declared, SqliteRaw::Text(&bytes))
+                                    let mut values = Vec::with_capacity(row.len());
+                                    for (i, column) in
+                                        out.columns.iter_mut().enumerate().take(row.len())
+                                    {
+                                        let raw = row.try_get_raw(i)?;
+                                        let runtime = raw.type_info();
+                                        let runtime_name = runtime.name().to_string();
+                                        let is_null = raw.is_null();
+                                        drop(raw);
+                                        if !is_null && column.type_name == "NULL" {
+                                            column.type_name = runtime_name.clone();
+                                            column.kind = sqlite_kind(&runtime_name);
+                                        }
+                                        let declared = column.type_name.clone();
+                                        let cell = if is_null {
+                                            sqlite_cell(&declared, SqliteRaw::Null)
+                                        } else {
+                                            match runtime_name.as_str() {
+                                                "INTEGER" => {
+                                                    let value = row.try_get_unchecked::<i64, _>(i)?;
+                                                    sqlite_cell(&declared, SqliteRaw::Integer(value))
+                                                }
+                                                "REAL" => {
+                                                    let value = row.try_get_unchecked::<f64, _>(i)?;
+                                                    sqlite_cell(&declared, SqliteRaw::Float(value))
+                                                }
+                                                "TEXT" => {
+                                                    let bytes =
+                                                        row.try_get_unchecked::<Vec<u8>, _>(i)?;
+                                                    sqlite_cell(
+                                                        &declared,
+                                                        SqliteRaw::Text(&bytes),
+                                                    )
+                                                }
+                                                "BLOB" => {
+                                                    let bytes =
+                                                        row.try_get_unchecked::<Vec<u8>, _>(i)?;
+                                                    sqlite_cell(
+                                                        &declared,
+                                                        SqliteRaw::Blob(&bytes),
+                                                    )
+                                                }
+                                                _ => Cell::text(runtime_name.clone()),
+                                            }
+                                        };
+                                        if matches!(cell, Cell::Json { .. })
+                                            && column.kind == CellKind::Text
+                                        {
+                                            column.kind = CellKind::Json;
+                                        }
+                                        values.push(cell);
                                     }
-                                    "BLOB" => {
-                                        let bytes = row.try_get_unchecked::<Vec<u8>, _>(i)?;
-                                        sqlite_cell(&declared, SqliteRaw::Blob(&bytes))
+                                    out.rows.push(values);
+                                    if out.full() {
+                                        break;
                                     }
-                                    _ => Cell::text(runtime_name.clone()),
                                 }
-                            };
-                            if matches!(cell, Cell::Json { .. }) && column.kind == CellKind::Text {
-                                column.kind = CellKind::Json;
                             }
-                            values.push(cell);
                         }
-                        out.rows.push(values);
-                        if out.full() {
-                            break;
-                        }
+                        Ok(())
                     }
+                    .await;
+                    outcome.map_err(AppError::from)
+                };
+                tokio::pin!(run);
+                tokio::select! {
+                    biased;
+                    _ = ctx.cancelled() => {
+                        let error = ctx.error();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), &mut run).await;
+                        Err(error)
+                    }
+                    result = &mut run => result,
+                }
+            };
+            let cleanup = (&mut *connection)
+                .execute(sqlx::raw_sql("PRAGMA query_only = OFF"))
+                .await;
+            if let Err(error) = cleanup {
+                if !ctx.is_cancelled() {
+                    return Err(error.into());
                 }
             }
-            Ok(())
+            outcome?;
+            Ok(out.finish(pageable))
         }
         .await;
-        (&mut *connection)
-            .execute(sqlx::raw_sql("PRAGMA query_only = OFF"))
-            .await?;
-        outcome?;
-        Ok(out.finish(pageable))
+        if let Ok(mut handle) = connection.lock_handle().await {
+            handle.remove_progress_handler();
+        }
+        result
     }
 }
 
@@ -277,28 +376,18 @@ impl DatabaseDriver for SqliteDriver {
         page: usize,
         page_size: usize,
     ) -> Result<QueryResult> {
-        let pageable = single_statement(query);
-        if page > 0 && !pageable {
-            return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
-        }
-        if page == 0 {
-            let statements = split_statements(query);
-            if statements.len() > 1 {
-                let mut results = Vec::with_capacity(statements.len());
-                for statement in statements {
-                    results.push(self.execute_query(statement, 0, page_size).await?);
-                }
-                return Ok(QueryResult::Multi { results });
-            }
-        }
-        if let Some(sql) = paginated_sql(query, page, page_size) {
-            match self.run_page(&sql, page, page_size, true, pageable).await {
-                Ok(result) => return Ok(result),
-                Err(AppError::Database(sqlx::Error::Database(_))) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.run_page(query, page, page_size, false, pageable).await
+        self.execute_query_ctx(query, page, page_size, &QueryContext::unbounded())
+            .await
+    }
+
+    async fn execute_query_with(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        self.execute_query_ctx(query, page, page_size, ctx).await
     }
 
     async fn default_query(&self, _schema: &str, name: &str) -> Result<String> {
@@ -657,8 +746,11 @@ impl DatabaseDriver for SqliteDriver {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{sqlite_cell, DatabaseDriver, SqliteDriver, SqliteRaw};
+    use std::time::{Duration, Instant};
+
+    use super::{sqlite_cell, DatabaseDriver, QueryContext, SqliteDriver, SqliteRaw};
     use crate::{
+        error::ErrorCode,
         profiles::ConnectionProfile,
         query::{Cell, CellKind, QueryResult},
     };
@@ -682,6 +774,7 @@ mod tests {
             group: String::new(),
             color: String::new(),
             order: 0,
+            timeout_secs: 60,
         }
     }
 
@@ -1553,6 +1646,79 @@ mod tests {
         assert_eq!(view.kind, "view");
         assert!(view.ddl.to_uppercase().contains("CREATE VIEW"));
         assert!(!view.columns.is_empty());
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    const CONSULTA_LARGA: &str = "WITH RECURSIVE cnt(x) AS ( \
+        SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 100000000) \
+        SELECT sum(x) FROM cnt";
+
+    async fn driver_vacio() -> (SqliteDriver, PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("nautilusdb-cancel-{}.sqlite", uuid::Uuid::new_v4()));
+        std::fs::File::create(&path).unwrap();
+        let driver = SqliteDriver::connect(&profile(&path)).await.unwrap();
+        (driver, path)
+    }
+
+    #[tokio::test]
+    async fn cancelacion_interrumpe_la_consulta_y_deja_el_driver_disponible() {
+        let (driver, path) = driver_vacio().await;
+        let ctx = QueryContext::new("cancel-sqlite", Duration::from_secs(30));
+        let token = ctx.token();
+        let canceller = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            token.cancel();
+        });
+        let started = Instant::now();
+        let error = match driver
+            .execute_query_with(CONSULTA_LARGA, 0, 100, &ctx)
+            .await
+        {
+            Ok(_) => panic!("se esperaba cancelación"),
+            Err(error) => error,
+        };
+        canceller.await.unwrap();
+        assert_eq!(error.code(), ErrorCode::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let result = driver
+            .execute_query_with("SELECT 1 AS n", 0, 100, &QueryContext::unbounded())
+            .await
+            .unwrap();
+        let QueryResult::Table { rows, .. } = result else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(number_i64(&rows[0][0]), 1);
+
+        driver.disconnect().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn timeout_del_contexto_interrumpe_la_consulta_en_sqlite() {
+        let (driver, path) = driver_vacio().await;
+        let ctx = QueryContext::new("timeout-sqlite", Duration::from_secs(1));
+        let error = match driver
+            .execute_query_with(CONSULTA_LARGA, 0, 100, &ctx)
+            .await
+        {
+            Ok(_) => panic!("se esperaba timeout"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::Timeout);
+        assert!(error.detail().contains("superó los 1 segundos"));
+
+        let result = driver
+            .execute_query_with("SELECT 2 AS n", 0, 100, &QueryContext::unbounded())
+            .await
+            .unwrap();
+        let QueryResult::Table { rows, .. } = result else {
+            panic!("se esperaba una tabla");
+        };
+        assert_eq!(number_i64(&rows[0][0]), 2);
 
         driver.disconnect().await;
         let _ = std::fs::remove_file(path);

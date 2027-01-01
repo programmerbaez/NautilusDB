@@ -1201,6 +1201,11 @@ export function mockTauri(options: MockOptions = {}) {
     'Desactiva el modo solo lectura en los datos de la conexión para ejecutar escrituras.';
   let duplicateSeq = 0;
   let importSeq = 0;
+  let querySeq = 0;
+  const pendingQueries = new Map<
+    string,
+    { reject: (error: unknown) => void; timer?: ReturnType<typeof setTimeout> }
+  >();
 
   function invalidError(message: string) {
     return { code: 'invalid', message, action: '', detail: '' };
@@ -1225,12 +1230,23 @@ export function mockTauri(options: MockOptions = {}) {
     };
   }
 
+  function cancelledError() {
+    return {
+      code: 'cancelled',
+      message: 'Consulta cancelada: La consulta fue cancelada por el usuario.',
+      action:
+        'Vuelve a ejecutar la consulta cuando quieras o ajusta los datos antes de reintentar.',
+      detail: 'La consulta fue cancelada por el usuario.'
+    };
+  }
+
   function normalizeProfile(input: Record<string, any>) {
     const profile = clone(input ?? {});
     profile.id = String(profile.id ?? '');
     profile.group = String(profile.group ?? '').trim();
     profile.color = String(profile.color ?? '').trim().toLowerCase();
     profile.order = Number(profile.order ?? 0);
+    profile.timeoutSecs = Number(profile.timeoutSecs ?? 60);
     profile.readOnly = !!profile.readOnly;
     profile.tlsCaPath = String(profile.tlsCaPath ?? '');
     profile.tlsClientCertPath = String(profile.tlsClientCertPath ?? '');
@@ -1263,6 +1279,10 @@ export function mockTauri(options: MockOptions = {}) {
     }
     if (Number(profile.order ?? 0) < 0) {
       throw invalidError('El orden del perfil no puede ser negativo.');
+    }
+    const timeout = Number(profile.timeoutSecs ?? 60);
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600) {
+      throw invalidError('Tiempo de espera no válido (1 a 600 segundos).');
     }
   }
 
@@ -1964,13 +1984,29 @@ export function mockTauri(options: MockOptions = {}) {
         calls.push({ id: args.id, db });
         return null;
       }
+      case 'cancel_query': {
+        const queryId = String(args.queryId ?? '');
+        const pending = pendingQueries.get(queryId);
+        const cancelCalls = ((globalThis as any).__cancelCalls ??= []) as {
+          queryId: string;
+          found: boolean;
+        }[];
+        cancelCalls.push({ queryId, found: !!pending });
+        if (!pending) return false;
+        pendingQueries.delete(queryId);
+        if (pending.timer) clearTimeout(pending.timer);
+        pending.reject(cancelledError());
+        return true;
+      }
       case 'execute_query': {
         const query = String(args.query ?? '');
+        const queryId = String(args.queryId ?? `mock-query-${++querySeq}`);
         const calls = ((globalThis as any).__queryCalls ??= []) as {
           query: string;
           page: number;
           pageSize: number;
           timeoutSecs: number;
+          queryId: string;
         }[];
         const timeoutSecs = Number(args.timeoutSecs ?? 60);
         if (!args.__multiChild) {
@@ -1978,7 +2014,8 @@ export function mockTauri(options: MockOptions = {}) {
             query,
             page: Number(args.page ?? 0),
             pageSize: Number(args.pageSize ?? 500),
-            timeoutSecs
+            timeoutSecs,
+            queryId
           });
         }
         const networkDrop = (globalThis as any).__mockQueryNetworkFailure;
@@ -1998,6 +2035,25 @@ export function mockTauri(options: MockOptions = {}) {
             action: '',
             detail: ''
           };
+        }
+        const holdFlag = (globalThis as any).__mockQueryHold;
+        const holdRequested = typeof holdFlag === 'number' ? holdFlag > 0 : !!holdFlag;
+        if (typeof holdFlag === 'number' && holdFlag > 0) {
+          (globalThis as any).__mockQueryHold = holdFlag - 1;
+        }
+        if (holdRequested || /pg_sleep|\bsleep\s*\(|\bslow\b/i.test(query)) {
+          return await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              pendingQueries.delete(queryId);
+              reject({
+                code: 'timeout',
+                message: `La consulta superó los ${timeoutSecs} segundos.`,
+                action: '',
+                detail: ''
+              });
+            }, Math.max(1, timeoutSecs) * 1000);
+            pendingQueries.set(queryId, { reject, timer });
+          });
         }
         if (query.includes('fail')) {
           throw {

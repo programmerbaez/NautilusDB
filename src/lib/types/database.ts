@@ -38,6 +38,7 @@ export interface ConnectionProfile {
   group?: string;
   color?: ProfileColor | '';
   order?: number;
+  timeoutSecs?: number;
 }
 
 export type ImportStrategy = 'skip' | 'replace' | 'rename';

@@ -4,10 +4,17 @@ mod postgres;
 mod redis_kv;
 mod sqlite;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::Serialize;
+use tokio::sync::Notify;
 
 use crate::{
     edit::{EditValue, TableEdit},
@@ -94,6 +101,169 @@ pub struct RedisScanPage {
     pub database: i64,
 }
 
+const CANCEL_NONE: u8 = 0;
+const CANCEL_USER: u8 = 1;
+const CANCEL_TIMEOUT: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelReason {
+    User,
+    Timeout,
+}
+
+/// Señal compartida para detener una consulta en curso.
+#[derive(Clone)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    reason: Arc<AtomicU8>,
+    notify: Arc<Notify>,
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            reason: Arc::new(AtomicU8::new(CANCEL_NONE)),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    fn finish(&self, reason: CancelReason) {
+        if self.flag.load(Ordering::SeqCst) {
+            return;
+        }
+        let value = match reason {
+            CancelReason::User => CANCEL_USER,
+            CancelReason::Timeout => CANCEL_TIMEOUT,
+        };
+        let _ =
+            self.reason
+                .compare_exchange(CANCEL_NONE, value, Ordering::SeqCst, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn cancel(&self) {
+        self.finish(CancelReason::User);
+    }
+
+    pub fn cancel_timeout(&self) {
+        self.finish(CancelReason::Timeout);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub fn reason(&self) -> Option<CancelReason> {
+        match self.reason.load(Ordering::SeqCst) {
+            CANCEL_USER => Some(CancelReason::User),
+            CANCEL_TIMEOUT => Some(CancelReason::Timeout),
+            _ => None,
+        }
+    }
+
+    /// Indicador atómico para callbacks nativos que solo pueden leer memoria.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.flag, &other.flag)
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Identificador, token de cancelación y límite de tiempo de una consulta.
+#[derive(Clone)]
+pub struct QueryContext {
+    id: Arc<str>,
+    token: CancelToken,
+    timeout: Option<Duration>,
+}
+
+impl QueryContext {
+    pub fn unbounded() -> Self {
+        Self {
+            id: Arc::from(""),
+            token: CancelToken::new(),
+            timeout: None,
+        }
+    }
+
+    pub fn new(id: impl Into<String>, timeout: Duration) -> Self {
+        let token = CancelToken::new();
+        let timer = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            timer.cancel_timeout();
+        });
+        Self {
+            id: Arc::from(id.into()),
+            token,
+            timeout: Some(timeout),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn token(&self) -> CancelToken {
+        self.token.clone()
+    }
+
+    pub fn timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    pub fn error(&self) -> AppError {
+        match self.token.reason() {
+            Some(CancelReason::Timeout) => AppError::Timeout(format!(
+                "La consulta superó los {} segundos.",
+                self.timeout.map(|timeout| timeout.as_secs()).unwrap_or(60)
+            )),
+            _ => AppError::Cancelled("La consulta fue cancelada por el usuario.".into()),
+        }
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            Err(self.error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub async fn cancelled(&self) {
+        self.token.cancelled().await;
+    }
+}
+
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
     fn engine(&self) -> Engine;
@@ -154,6 +324,21 @@ pub trait DatabaseDriver: Send + Sync {
         page: usize,
         page_size: usize,
     ) -> Result<QueryResult>;
+    /// Ejecuta una consulta respetando el timeout y la cancelación del contexto.
+    async fn execute_query_with(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        ctx.check()?;
+        tokio::select! {
+            biased;
+            _ = ctx.cancelled() => Err(ctx.error()),
+            result = self.execute_query(query, page, page_size) => result,
+        }
+    }
     /// Consulta inicial al abrir un objeto del explorador.
     async fn default_query(&self, schema: &str, name: &str) -> Result<String>;
     /// Ejecuta un script con varias sentencias y devuelve las filas afectadas.
@@ -499,6 +684,24 @@ impl DatabaseDriver for Tunneled {
         self.guarded(self.driver.execute_query(query, page, page_size))
             .await
     }
+    async fn execute_query_with(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        self.tunnel.ready().await?;
+        match self
+            .driver
+            .execute_query_with(query, page, page_size, ctx)
+            .await
+        {
+            Ok(result) => Ok(result),
+            Err(error @ (AppError::Cancelled(_) | AppError::Timeout(_))) => Err(error),
+            Err(error) => Err(self.tunnel.map_error(error)),
+        }
+    }
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {
         self.guarded(self.driver.default_query(schema, name)).await
     }
@@ -601,5 +804,46 @@ impl DatabaseDriver for Tunneled {
     }
     async fn disconnect(&self) {
         self.driver.disconnect().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorCode;
+
+    #[tokio::test]
+    async fn el_token_notifica_cancelacion_y_conserva_el_primer_motivo() {
+        let token = CancelToken::new();
+        let waiter = token.clone();
+        let task = tokio::spawn(async move {
+            waiter.cancelled().await;
+        });
+        tokio::task::yield_now().await;
+        token.cancel();
+        task.await.unwrap();
+        assert!(token.is_cancelled());
+        assert_eq!(token.reason(), Some(CancelReason::User));
+        token.cancel_timeout();
+        assert_eq!(token.reason(), Some(CancelReason::User));
+        assert!(token.same(&token.clone()));
+        assert!(!token.same(&CancelToken::new()));
+    }
+
+    #[tokio::test]
+    async fn el_contexto_propaga_cancelacion_de_usuario_y_timeout() {
+        let user = QueryContext::new("q-user", Duration::from_secs(60));
+        assert_eq!(user.id(), "q-user");
+        assert_eq!(user.timeout(), Some(Duration::from_secs(60)));
+        user.token().cancel();
+        let error = user.check().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Cancelled);
+        assert!(error.detail().contains("cancelada por el usuario"));
+
+        let timed = QueryContext::new("q-timeout", Duration::from_millis(50));
+        timed.cancelled().await;
+        let error = timed.check().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Timeout);
+        assert!(error.detail().starts_with("La consulta superó los"));
     }
 }

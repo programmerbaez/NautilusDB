@@ -1,4 +1,4 @@
-import { defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
+import { cancelQuery, defaultQuery, executeQuery } from '$lib/services/tauri-bridge';
 import { errorMessage, parseError } from '$lib/i18n';
 import { connections } from './connection.svelte';
 import { toasts } from './toast.svelte';
@@ -24,6 +24,14 @@ import type {
 } from '$lib/types/database';
 
 let nextTabId = 0;
+let nextQueryId = 0;
+
+function newQueryId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `query-${Date.now()}-${++nextQueryId}`;
+}
 
 export class Tab {
   readonly id = `tab-${++nextTabId}`;
@@ -33,6 +41,7 @@ export class Tab {
   pageSize = $state(workbench.pageSize);
   error = $state<unknown>(null);
   busy = $state(false);
+  activeQueryId = $state<string | null>(null);
   resultIndex = $state(0);
   /** Marca una pestaña reconstruida tras reiniciar, aún sin resultado. */
   restored = $state(false);
@@ -40,8 +49,10 @@ export class Tab {
   private executed = $state('');
   private applied = $state('');
   title = $state('');
+  profile = $state() as ConnectionProfile;
 
-  constructor(readonly profile: ConnectionProfile, title = profile.name) {
+  constructor(profile: ConnectionProfile, title = profile.name) {
+    this.profile = profile;
     this.title = title;
   }
 
@@ -100,6 +111,9 @@ export class Tab {
   async run(query: string, page = 0, record = true, preserveExecuted = false) {
     if (this.busy || !query.trim()) return;
     const pageSize = page === 0 ? workbench.pageSize : this.pageSize;
+    const queryId = newQueryId();
+    const timeoutSecs = this.profile.timeoutSecs ?? workbench.queryTimeout;
+    this.activeQueryId = queryId;
     this.busy = true;
     this.restored = false;
     this.error = null;
@@ -111,7 +125,8 @@ export class Tab {
         query,
         page,
         pageSize,
-        workbench.queryTimeout
+        timeoutSecs,
+        queryId
       );
       this.resultIndex = 0;
       if (!preserveExecuted) this.executed = query;
@@ -120,14 +135,33 @@ export class Tab {
       this.pageSize = pageSize;
     } catch (e) {
       this.error = e;
-      if (record && page === 0) {
+      const code = parseError(e).code;
+      const interrupted = code === 'cancelled' || code === 'timeout';
+      if (record && page === 0 && !interrupted) {
         this.result = null;
         this.resultIndex = 0;
       }
-      if (parseError(e).code === 'network') connections.reportNetworkFailure(this.profile);
+      if (code === 'network') connections.reportNetworkFailure(this.profile);
       toasts.errorText(errorMessage(e));
     } finally {
+      if (this.activeQueryId === queryId) this.activeQueryId = null;
       this.busy = false;
+    }
+  }
+
+  async cancel() {
+    const queryId = this.activeQueryId;
+    if (!this.busy || !queryId) return false;
+    try {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (!this.busy || this.activeQueryId !== queryId) return false;
+        if (await cancelQuery(queryId)) return true;
+        if (attempt < 19) await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    } catch (e) {
+      toasts.errorText(errorMessage(e));
+      return false;
     }
   }
 
@@ -189,8 +223,22 @@ class Session {
     saveSessionSnapshot(localStorage, this.snapshot());
   }
 
+  syncProfiles(profiles: ConnectionProfile[]) {
+    const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+    for (const tab of this.tabs) {
+      const updated = byId.get(tab.profile.id);
+      if (updated && updated !== tab.profile) tab.profile = updated;
+    }
+  }
+
   select(profile: ConnectionProfile) {
-    this.current = this.tabs.find((t) => t.profile.id === profile.id) ?? this.add(profile);
+    const existing = this.tabs.find((t) => t.profile.id === profile.id);
+    if (existing) {
+      existing.profile = profile;
+      this.current = existing;
+      return;
+    }
+    this.current = this.add(profile);
   }
 
   add(profile: ConnectionProfile, title?: string) {

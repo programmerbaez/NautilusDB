@@ -22,6 +22,7 @@
     group: profile.group ?? '',
     color: (profile.color ?? '') as ProfileColor | '',
     order: profile.order ?? 0,
+    timeoutSecs: profile.timeoutSecs ?? 60,
     tlsVerifyHostname: profile.engine === 'mongodb' ? true : profile.tlsVerifyHostname,
     ssh: profile.ssh
       ? {
@@ -146,6 +147,8 @@
     const snapshot = $state.snapshot(form) as ConnectionProfile;
     const order = Number(snapshot.order);
     snapshot.order = Number.isFinite(order) ? Math.max(0, Math.trunc(order)) : 0;
+    const timeoutSecs = Number(snapshot.timeoutSecs);
+    snapshot.timeoutSecs = Number.isFinite(timeoutSecs) ? Math.trunc(timeoutSecs) : 60;
     snapshot.group = snapshot.group?.trim() ?? '';
     return snapshot;
   }
@@ -223,6 +226,10 @@
         <input class="field" type="number" min="0" step="1" bind:value={form.order} />
       </label>
     </div>
+    <label class="grid gap-1">{t('connection.timeout')}
+      <input class="field" type="number" min="1" max="600" step="1" bind:value={form.timeoutSecs} required />
+    </label>
+    <p class="text-xs text-muted">{t('connection.timeoutHint')}</p>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span>{t('connection.color')}</span>
       <Select label={t('connection.color')} value={form.color} options={colorOptions}

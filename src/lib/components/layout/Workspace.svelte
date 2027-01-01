@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Play from '@lucide/svelte/icons/play';
+  import Square from '@lucide/svelte/icons/square';
   import Star from '@lucide/svelte/icons/star';
   import Lock from '@lucide/svelte/icons/lock';
   import { isTauri } from '@tauri-apps/api/core';
@@ -635,6 +636,11 @@
     <button type="button" class="btn bg-accent text-bg" disabled={tab.busy} onclick={run}>
       {#if tab.busy}<Spinner />{/if}
       {t('workspace.run')}
+    </button>
+    <button type="button" class="btn" disabled={!tab.busy} title={t('workspace.stopTitle')}
+      onclick={() => void tab.cancel()}>
+      <Square size={12} aria-hidden="true" />
+      {t('workspace.stop')}
     </button>
     <button type="button" class="btn" title={t('workspace.formatTitle')} disabled={!sqlEditor}
       onclick={() => editor?.format()}>{t('workspace.format')}</button>

@@ -9,7 +9,7 @@ use mongodb::{
 };
 use serde_json::{json, Map, Value};
 
-use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectIndex};
+use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectIndex, QueryContext};
 use crate::{
     edit::DocumentEdit,
     error::{AppError, Result},
@@ -426,6 +426,168 @@ impl MongoDriver {
         }
         Ok(())
     }
+    async fn kill_operation(&self, comment: &str) {
+        let admin = self.client.database("admin");
+        let pipeline = doc! {
+            "aggregate": 1,
+            "cursor": {},
+            "pipeline": [
+                {"$currentOp": {"allUsers": true, "idleSessions": true, "localOps": true}},
+                {"$match": {"command.comment": comment}},
+                {"$project": {"_id": 0, "opid": 1}}
+            ]
+        };
+        let Ok(response) = admin.run_command(pipeline).await else {
+            return;
+        };
+        let Some(batch) = response
+            .get_document("cursor")
+            .ok()
+            .and_then(|cursor| cursor.get_array("firstBatch").ok())
+        else {
+            return;
+        };
+        for item in batch {
+            let Some(id) = item
+                .as_document()
+                .and_then(|document| document.get("opid"))
+                .and_then(|value| value.as_i64())
+            else {
+                continue;
+            };
+            let _ = admin.run_command(doc! {"killOp": 1, "op": id}).await;
+        }
+    }
+
+    async fn execute_mongo_query(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+        comment: Option<Bson>,
+    ) -> Result<QueryResult> {
+        ctx.check()?;
+        let query = parse_query(query)?;
+        self.ensure_writable(query.operation)?;
+        let database = self.resolve_database(query.database.as_deref().unwrap_or(""))?;
+        let collection = self
+            .client
+            .database(&database)
+            .collection::<Document>(&query.collection);
+        let skip = page.saturating_mul(page_size) as u64;
+        match query.operation {
+            Operation::Find => {
+                let mut action = collection
+                    .find(query.filter)
+                    .sort(query.sort)
+                    .projection(query.projection)
+                    .skip(skip)
+                    .limit(page_size as i64 + 1);
+                if let Some(timeout) = ctx.timeout() {
+                    action = action.max_time(timeout);
+                }
+                if let Some(comment) = comment {
+                    action = action.comment(comment);
+                }
+                let cursor = action.await.map_err(failed)?;
+                let found: Vec<Document> = cursor.try_collect().await.map_err(failed)?;
+                let (documents, has_more) = documents_from(found, page_size);
+                Ok(QueryResult::Documents {
+                    documents,
+                    has_more,
+                    edit: Some(DocumentEdit::Mongo {
+                        database,
+                        collection: query.collection,
+                    }),
+                })
+            }
+            Operation::Aggregate => {
+                let mut pipeline = query.pipeline;
+                if skip > 0 {
+                    pipeline.push(doc! { "$skip": skip as i64 });
+                }
+                pipeline.push(doc! { "$limit": page_size as i64 + 1 });
+                let mut action = collection.aggregate(pipeline);
+                if let Some(timeout) = ctx.timeout() {
+                    action = action.max_time(timeout);
+                }
+                if let Some(comment) = comment {
+                    action = action.comment(comment);
+                }
+                let cursor = action.await.map_err(failed)?;
+                let found: Vec<Document> = cursor.try_collect().await.map_err(failed)?;
+                let (documents, has_more) = documents_from(found, page_size);
+                Ok(QueryResult::Documents {
+                    documents,
+                    has_more,
+                    edit: None,
+                })
+            }
+            Operation::CountDocuments => {
+                let mut action = collection.count_documents(query.filter);
+                if let Some(timeout) = ctx.timeout() {
+                    action = action.max_time(timeout);
+                }
+                if let Some(comment) = comment {
+                    action = action.comment(comment);
+                }
+                let count = action.await.map_err(failed)?;
+                Ok(QueryResult::Table {
+                    columns: vec![ColumnMeta::new("count", "int64", CellKind::Number)],
+                    rows: vec![vec![Cell::number(count.to_string())]],
+                    affected: 0,
+                    has_more: false,
+                    edit: None,
+                })
+            }
+            Operation::Distinct => {
+                let mut action = collection.distinct(&query.field, query.filter);
+                if let Some(timeout) = ctx.timeout() {
+                    action = action.max_time(timeout);
+                }
+                if let Some(comment) = comment {
+                    action = action.comment(comment);
+                }
+                let values = action.await.map_err(failed)?;
+                let all: Vec<(Cell, CellKind)> = values.into_iter().map(bson_cell).collect();
+                let kind = all.first().map(|(_, kind)| *kind).unwrap_or(CellKind::Text);
+                let start = page.saturating_mul(page_size);
+                let has_more = all.len() > start.saturating_add(page_size);
+                let rows = all
+                    .into_iter()
+                    .skip(start)
+                    .take(page_size)
+                    .map(|(cell, _)| vec![cell])
+                    .collect();
+                Ok(QueryResult::Table {
+                    columns: vec![ColumnMeta::new(query.field, "mixed", kind)],
+                    rows,
+                    affected: 0,
+                    has_more,
+                    edit: None,
+                })
+            }
+            Operation::InsertOne => {
+                collection
+                    .insert_one(query.document)
+                    .await
+                    .map_err(failed)?;
+                Ok(changed(1))
+            }
+            Operation::UpdateMany => {
+                let result = collection
+                    .update_many(query.filter, query.update)
+                    .await
+                    .map_err(failed)?;
+                Ok(changed(result.modified_count))
+            }
+            Operation::DeleteMany => {
+                let result = collection.delete_many(query.filter).await.map_err(failed)?;
+                Ok(changed(result.deleted_count))
+            }
+        }
+    }
 }
 
 fn check_collection(collection: &str) -> Result<()> {
@@ -636,104 +798,52 @@ impl DatabaseDriver for MongoDriver {
         page: usize,
         page_size: usize,
     ) -> Result<QueryResult> {
-        let query = parse_query(query)?;
-        self.ensure_writable(query.operation)?;
-        let database = self.resolve_database(query.database.as_deref().unwrap_or(""))?;
-        let collection = self
-            .client
-            .database(&database)
-            .collection::<Document>(&query.collection);
-        let skip = page.saturating_mul(page_size) as u64;
-        match query.operation {
-            Operation::Find => {
-                let cursor = collection
-                    .find(query.filter)
-                    .sort(query.sort)
-                    .projection(query.projection)
-                    .skip(skip)
-                    .limit(page_size as i64 + 1)
-                    .await
-                    .map_err(failed)?;
-                let found: Vec<Document> = cursor.try_collect().await.map_err(failed)?;
-                let (documents, has_more) = documents_from(found, page_size);
-                Ok(QueryResult::Documents {
-                    documents,
-                    has_more,
-                    edit: Some(DocumentEdit::Mongo {
-                        database,
-                        collection: query.collection,
-                    }),
-                })
-            }
-            Operation::Aggregate => {
-                let mut pipeline = query.pipeline;
-                if skip > 0 {
-                    pipeline.push(doc! { "$skip": skip as i64 });
+        self.execute_query_with(query, page, page_size, &QueryContext::unbounded())
+            .await
+    }
+
+    async fn execute_query_with(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        ctx.check()?;
+        let comment = if ctx.id().is_empty() {
+            None
+        } else {
+            Some(Bson::String(format!("nautilusdb:{}", ctx.id())))
+        };
+        let comment_for_cancel = comment
+            .as_ref()
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        let work = self.execute_mongo_query(query, page, page_size, ctx, comment);
+        tokio::pin!(work);
+        let result = tokio::select! {
+            biased;
+            result = &mut work => result,
+            _ = ctx.cancelled() => {
+                if let Some(comment) = comment_for_cancel.as_deref() {
+                    self.kill_operation(comment).await;
                 }
-                pipeline.push(doc! { "$limit": page_size as i64 + 1 });
-                let cursor = collection.aggregate(pipeline).await.map_err(failed)?;
-                let found: Vec<Document> = cursor.try_collect().await.map_err(failed)?;
-                let (documents, has_more) = documents_from(found, page_size);
-                Ok(QueryResult::Documents {
-                    documents,
-                    has_more,
-                    edit: None,
-                })
+                Err(ctx.error())
             }
-            Operation::CountDocuments => {
-                let count = collection
-                    .count_documents(query.filter)
-                    .await
-                    .map_err(failed)?;
-                Ok(QueryResult::Table {
-                    columns: vec![ColumnMeta::new("count", "int64", CellKind::Number)],
-                    rows: vec![vec![Cell::number(count.to_string())]],
-                    affected: 0,
-                    has_more: false,
-                    edit: None,
-                })
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(_) if ctx.is_cancelled() => Err(ctx.error()),
+            Err(AppError::Driver(message))
+                if message.to_ascii_lowercase().contains("maxtime")
+                    || message.to_ascii_lowercase().contains("exceeded time limit") =>
+            {
+                Err(AppError::Timeout(format!(
+                    "La consulta superó los {} segundos.",
+                    ctx.timeout().map(|timeout| timeout.as_secs()).unwrap_or(60)
+                )))
             }
-            Operation::Distinct => {
-                let values = collection
-                    .distinct(&query.field, query.filter)
-                    .await
-                    .map_err(failed)?;
-                let all: Vec<(Cell, CellKind)> = values.into_iter().map(bson_cell).collect();
-                let kind = all.first().map(|(_, kind)| *kind).unwrap_or(CellKind::Text);
-                let start = page.saturating_mul(page_size);
-                let has_more = all.len() > start.saturating_add(page_size);
-                let rows = all
-                    .into_iter()
-                    .skip(start)
-                    .take(page_size)
-                    .map(|(cell, _)| vec![cell])
-                    .collect();
-                Ok(QueryResult::Table {
-                    columns: vec![ColumnMeta::new(query.field, "mixed", kind)],
-                    rows,
-                    affected: 0,
-                    has_more,
-                    edit: None,
-                })
-            }
-            Operation::InsertOne => {
-                collection
-                    .insert_one(query.document)
-                    .await
-                    .map_err(failed)?;
-                Ok(changed(1))
-            }
-            Operation::UpdateMany => {
-                let result = collection
-                    .update_many(query.filter, query.update)
-                    .await
-                    .map_err(failed)?;
-                Ok(changed(result.modified_count))
-            }
-            Operation::DeleteMany => {
-                let result = collection.delete_many(query.filter).await.map_err(failed)?;
-                Ok(changed(result.deleted_count))
-            }
+            Err(error) => Err(error),
         }
     }
 

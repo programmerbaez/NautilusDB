@@ -7,7 +7,10 @@ use sqlx::{
     Column, Either, Executor, Row, TypeInfo,
 };
 
-use super::{DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex};
+use super::{
+    DatabaseDriver, DbObject, ObjectColumn, ObjectDetail, ObjectForeignKey, ObjectIndex,
+    QueryContext,
+};
 use crate::{
     edit::{self, EditValue},
     error::{AppError, Result},
@@ -112,6 +115,60 @@ impl PostgresDriver {
         Ok(Self { pool })
     }
 
+    async fn cancel_backend(&self, pid: i32) {
+        let acquired = tokio::time::timeout(Duration::from_secs(3), self.pool.acquire()).await;
+        if let Ok(Ok(mut connection)) = acquired {
+            let _ = sqlx::query("SELECT pg_cancel_backend($1)")
+                .bind(pid)
+                .execute(&mut *connection)
+                .await;
+        }
+    }
+
+    async fn execute_query_ctx(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        ctx.check()?;
+        let pageable = single_statement(query);
+        if page > 0 && !pageable {
+            return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
+        }
+        if page == 0 {
+            let statements = split_statements(query);
+            if statements.len() > 1 {
+                let mut results = Vec::with_capacity(statements.len());
+                for statement in statements {
+                    results.push(
+                        Box::pin(self.execute_query_ctx(statement, 0, page_size, ctx)).await?,
+                    );
+                }
+                return Ok(QueryResult::Multi { results });
+            }
+        }
+        if let Some(sql) = paginated_sql(query, page, page_size) {
+            match self
+                .run_page(&sql, page, page_size, true, pageable, ctx)
+                .await
+            {
+                Ok(result) => return Ok(result),
+                Err(error) => {
+                    ctx.check()?;
+                    // Si la subconsulta no es válida en el motor, se conserva el recorrido clásico.
+                    if !matches!(error, AppError::Database(sqlx::Error::Database(_))) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        ctx.check()?;
+        self.run_page(query, page, page_size, false, pageable, ctx)
+            .await
+    }
+
     async fn run_page(
         &self,
         sql: &str,
@@ -119,8 +176,19 @@ impl PostgresDriver {
         page_size: usize,
         server_page: bool,
         pageable: bool,
+        ctx: &QueryContext,
     ) -> Result<QueryResult> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = tokio::select! {
+            biased;
+            _ = ctx.cancelled() => return Err(ctx.error()),
+            connection = self.pool.acquire() => connection?,
+        };
+        ctx.check()?;
+        let pid: i32 = tokio::select! {
+            biased;
+            _ = ctx.cancelled() => return Err(ctx.error()),
+            result = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *connection) => result?,
+        };
         // Al repetir para paginar, una transacción de solo lectura impide duplicar escrituras.
         if page > 0 {
             (&mut *connection)
@@ -132,46 +200,66 @@ impl PostgresDriver {
         } else {
             Page::new(page, page_size)
         };
-        let outcome: std::result::Result<(), sqlx::Error> = async {
-            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
-            while let Some(item) = stream.try_next().await? {
-                match item {
-                    Either::Left(done) => out.affected += done.rows_affected(),
-                    Either::Right(row) => {
-                        if out.columns.is_empty() {
-                            out.columns = row
-                                .columns()
-                                .iter()
-                                .map(|c| pg_column(c.name(), c.type_info().name()))
-                                .collect();
-                        }
-                        if out.skip > 0 {
-                            out.skip -= 1;
-                            continue;
-                        }
-                        let mut values = Vec::with_capacity(row.len());
-                        for i in 0..row.len() {
-                            let raw = row.try_get_unchecked::<Option<String>, _>(i)?;
-                            let type_name = out
-                                .columns
-                                .get(i)
-                                .map(|c| c.type_name.as_str())
-                                .unwrap_or("");
-                            values.push(pg_cell(type_name, raw.as_deref()));
-                        }
-                        out.rows.push(values);
-                        if out.full() {
-                            break;
+        let outcome: Result<()> = {
+            let run = async {
+                let outcome: std::result::Result<(), sqlx::Error> = async {
+                    let mut stream =
+                        (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
+                    while let Some(item) = stream.try_next().await? {
+                        match item {
+                            Either::Left(done) => out.affected += done.rows_affected(),
+                            Either::Right(row) => {
+                                if out.columns.is_empty() {
+                                    out.columns = row
+                                        .columns()
+                                        .iter()
+                                        .map(|c| pg_column(c.name(), c.type_info().name()))
+                                        .collect();
+                                }
+                                if out.skip > 0 {
+                                    out.skip -= 1;
+                                    continue;
+                                }
+                                let mut values = Vec::with_capacity(row.len());
+                                for i in 0..row.len() {
+                                    let raw = row.try_get_unchecked::<Option<String>, _>(i)?;
+                                    let type_name = out
+                                        .columns
+                                        .get(i)
+                                        .map(|c| c.type_name.as_str())
+                                        .unwrap_or("");
+                                    values.push(pg_cell(type_name, raw.as_deref()));
+                                }
+                                out.rows.push(values);
+                                if out.full() {
+                                    break;
+                                }
+                            }
                         }
                     }
+                    Ok(())
                 }
+                .await;
+                outcome.map_err(AppError::from)
+            };
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                _ = ctx.cancelled() => {
+                    let error = ctx.error();
+                    self.cancel_backend(pid).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(3), &mut run).await;
+                    Err(error)
+                }
+                result = &mut run => result,
             }
-            Ok(())
+        };
+        let rollback = (&mut *connection).execute(sqlx::raw_sql("ROLLBACK")).await;
+        if let Err(error) = rollback {
+            if !ctx.is_cancelled() {
+                return Err(error.into());
+            }
         }
-        .await;
-        (&mut *connection)
-            .execute(sqlx::raw_sql("ROLLBACK"))
-            .await?;
         outcome?;
         Ok(out.finish(pageable))
     }
@@ -253,29 +341,18 @@ impl DatabaseDriver for PostgresDriver {
         page: usize,
         page_size: usize,
     ) -> Result<QueryResult> {
-        let pageable = single_statement(query);
-        if page > 0 && !pageable {
-            return Err(AppError::Invalid("Solo se pagina una sentencia.".into()));
-        }
-        if page == 0 {
-            let statements = split_statements(query);
-            if statements.len() > 1 {
-                let mut results = Vec::with_capacity(statements.len());
-                for statement in statements {
-                    results.push(self.execute_query(statement, 0, page_size).await?);
-                }
-                return Ok(QueryResult::Multi { results });
-            }
-        }
-        if let Some(sql) = paginated_sql(query, page, page_size) {
-            match self.run_page(&sql, page, page_size, true, pageable).await {
-                Ok(result) => return Ok(result),
-                // Si la subconsulta no es válida en el motor, se conserva el recorrido clásico.
-                Err(AppError::Database(sqlx::Error::Database(_))) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.run_page(query, page, page_size, false, pageable).await
+        self.execute_query_ctx(query, page, page_size, &QueryContext::unbounded())
+            .await
+    }
+
+    async fn execute_query_with(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        ctx: &QueryContext,
+    ) -> Result<QueryResult> {
+        self.execute_query_ctx(query, page, page_size, ctx).await
     }
 
     async fn default_query(&self, schema: &str, name: &str) -> Result<String> {

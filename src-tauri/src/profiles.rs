@@ -18,6 +18,10 @@ fn default_true() -> bool {
     true
 }
 
+pub fn default_timeout_secs() -> u64 {
+    60
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
@@ -102,6 +106,8 @@ pub struct ConnectionProfile {
     pub color: String,
     #[serde(default)]
     pub order: i64,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
 }
 
 /// Valida solo los campos del perfil, sin comprobar archivos TLS en disco.
@@ -154,6 +160,11 @@ pub fn validate_fields(p: &ConnectionProfile) -> Result<()> {
     if p.order < 0 {
         return Err(AppError::Invalid(
             "El orden del perfil no puede ser negativo.".into(),
+        ));
+    }
+    if !(1..=600).contains(&p.timeout_secs) {
+        return Err(AppError::Invalid(
+            "Tiempo de espera no válido (1 a 600 segundos).".into(),
         ));
     }
     Ok(())
@@ -520,7 +531,36 @@ mod tests {
             group: String::new(),
             color: String::new(),
             order: 0,
+            timeout_secs: 60,
         }
+    }
+
+    #[test]
+    fn timeout_por_defecto_de_perfiles_antiguos_y_rango_permitido() {
+        let legacy = r#"{
+            "id": "old", "name": "Antiguo", "engine": "postgresql",
+            "host": "localhost", "port": 5432, "database": "postgres",
+            "user": "postgres", "sslMode": "prefer"
+        }"#;
+        let parsed: ConnectionProfile = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.timeout_secs, default_timeout_secs());
+        assert_eq!(parsed.timeout_secs, 60);
+
+        let mut valid = profile("1", "Tienda");
+        valid.timeout_secs = 1;
+        assert!(validate_fields(&valid).is_ok());
+        valid.timeout_secs = 600;
+        assert!(validate_fields(&valid).is_ok());
+        valid.timeout_secs = 0;
+        assert!(validate_fields(&valid)
+            .unwrap_err()
+            .detail()
+            .contains("Tiempo de espera no válido"));
+        valid.timeout_secs = 601;
+        assert!(validate_fields(&valid)
+            .unwrap_err()
+            .detail()
+            .contains("Tiempo de espera no válido"));
     }
 
     #[test]
@@ -569,6 +609,7 @@ mod tests {
         first.color = "green".into();
         first.order = 2;
         first.read_only = true;
+        first.timeout_secs = 15;
         let second = profile("redis", "Caché");
         let json = export_json(
             &[first.clone(), second.clone()],
@@ -687,6 +728,7 @@ mod tests {
         let mut first = profile("a", "Tienda");
         first.order = 4;
         first.read_only = true;
+        first.timeout_secs = 12;
         let existing = vec![first, profile("b", "Tienda (copia)")];
         let copy = duplicate(&existing, "a").unwrap();
         assert_ne!(copy.id, "a");
@@ -694,6 +736,7 @@ mod tests {
         assert_eq!(copy.name, "Tienda (copia 2)");
         assert_eq!(copy.order, 5);
         assert!(copy.read_only);
+        assert_eq!(copy.timeout_secs, 12);
         assert_ne!(copy.id, existing[0].id);
         assert!(duplicate(&existing, "missing").is_err());
     }

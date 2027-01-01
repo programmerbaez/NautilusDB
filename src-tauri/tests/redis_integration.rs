@@ -52,6 +52,7 @@ async fn redis_driver() -> Arc<dyn DatabaseDriver> {
         group: String::new(),
         color: String::new(),
         order: 0,
+        timeout_secs: 60,
     };
     connect(&profile, None, None, None).await.unwrap()
 }

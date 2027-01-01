@@ -316,6 +316,7 @@ mod tests {
             tls_client_cert_path: String::new(),
             tls_client_key_path: String::new(),
             tls_verify_hostname: true,
+            timeout_secs: 60,
         }
     }
 

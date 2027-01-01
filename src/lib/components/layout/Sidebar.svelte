@@ -120,8 +120,13 @@
     id: '', name: '', engine: 'postgresql', host: 'localhost', port: 5432,
     database: 'postgres', user: 'postgres', sslMode: 'prefer',
     tlsCaPath: '', tlsClientCertPath: '', tlsClientKeyPath: '', tlsVerifyHostname: true,
-    ssh: null, readOnly: false, group: '', color: '', order: 0
+    ssh: null, readOnly: false, group: '', color: '', order: 0, timeoutSecs: 60
   });
+
+  function setProfiles(next: ConnectionProfile[]) {
+    profiles = next;
+    session.syncProfiles(next);
+  }
 
   const colorDots: Record<ProfileColor, string> = {
     red: 'bg-red-500',
@@ -237,7 +242,7 @@
 
   async function loadInitial() {
     try {
-      profiles = await bridge.listProfiles();
+      setProfiles(await bridge.listProfiles());
       session.restore(profiles);
     } catch (e) {
       toasts.errorText(errorMessage(e));
@@ -349,7 +354,7 @@
     }
   });
 
-  const reload = () => run('load', async () => { profiles = await bridge.listProfiles(); });
+  const reload = () => run('load', async () => { setProfiles(await bridge.listProfiles()); });
 
   async function loadDatabases(p: ConnectionProfile, list: DbObject[]): Promise<string[]> {
     try {
@@ -633,7 +638,7 @@
     connections.clear(id);
     clearConnectionState(id);
     confirming = '';
-    profiles = await bridge.listProfiles();
+    setProfiles(await bridge.listProfiles());
     toasts.success('toast.connectionDeleted');
     await tick();
     document.getElementById('object-filter')?.focus();
@@ -701,7 +706,7 @@
         clearConnectionState(old.id);
       }
     }
-    profiles = next;
+    setProfiles(next);
     toasts.success('toast.profilesImported', {
       added: result.added,
       replaced: result.replaced,
@@ -783,7 +788,7 @@
     closeMenu(true);
     await run('duplicate-profile', async () => {
       const copy = await bridge.duplicateProfile(p.id);
-      profiles = await bridge.listProfiles();
+      setProfiles(await bridge.listProfiles());
       toasts.success('toast.connectionDuplicated', { name: copy.name });
     });
   }
@@ -830,7 +835,7 @@
             user: '', database: path, sslMode: 'disable' },
           null, null
         );
-        profiles = await bridge.listProfiles();
+        setProfiles(await bridge.listProfiles());
         await open(saved);
       });
       return;

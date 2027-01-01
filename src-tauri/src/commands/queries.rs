@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::{
     diagnostics,
-    drivers::{DatabaseDriver, RedisScanPage},
+    drivers::{CancelToken, DatabaseDriver, QueryContext, RedisScanPage},
     edit::{self, TableEdit},
     error::{AppError, Result},
     log_event,
@@ -33,39 +33,51 @@ pub(crate) fn profile_for(app: &AppHandle, id: &str) -> Result<ConnectionProfile
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_query(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    query_id: Option<String>,
     query: String,
     page: usize,
     page_size: usize,
     timeout_secs: Option<u64>,
 ) -> Result<QueryResult> {
     let started = Instant::now();
-    let timeout_secs = timeout_secs.unwrap_or(60);
+    let requested_timeout = timeout_secs;
+    let mut timeout_secs = requested_timeout.unwrap_or_else(profiles::default_timeout_secs);
+    let query_id = query_id
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut registered: Option<(String, CancelToken)> = None;
     let result: Result<QueryResult> = async {
         if !valid_page_size(page_size) {
             return Err(AppError::Invalid(
                 "Tamaño de página no válido (100, 500, 1000 o 5000).".into(),
             ));
         }
+        let driver = driver(&state, &id).await?;
+        let profile = profile_for(&app, &id)?;
+        timeout_secs = requested_timeout.unwrap_or(profile.timeout_secs);
         if !(1..=600).contains(&timeout_secs) {
             return Err(AppError::Invalid(
                 "Tiempo de espera no válido (1 a 600 segundos).".into(),
             ));
         }
-        let driver = driver(&state, &id).await?;
-        let profile = profile_for(&app, &id)?;
         readonly::ensure_query_allowed(&profile, &query)?;
-        let mut result = tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            driver.execute_query(&query, page, page_size),
-        )
-        .await
-        .map_err(|_| {
-            AppError::Timeout(format!("La consulta superó los {timeout_secs} segundos."))
-        })??;
+        let context = QueryContext::new(query_id.clone(), Duration::from_secs(timeout_secs));
+        let token = context.token();
+        state
+            .queries
+            .lock()
+            .await
+            .insert(query_id.clone(), token.clone());
+        registered = Some((query_id.clone(), token));
+        let mut result = driver
+            .execute_query_with(&query, page, page_size, &context)
+            .await?;
+        context.check()?;
         if matches!(result, QueryResult::Table { .. }) {
             fill_edit(&driver, &query, &mut result).await;
         } else if let QueryResult::Multi { results } = &mut result {
@@ -76,15 +88,26 @@ pub async fn execute_query(
                 }
             }
         }
+        context.check()?;
         Ok(result)
     }
     .await;
+    if let Some((query_id, token)) = registered {
+        let mut queries = state.queries.lock().await;
+        if queries
+            .get(&query_id)
+            .is_some_and(|current| current.same(&token))
+        {
+            queries.remove(&query_id);
+        }
+    }
     let duration_ms = started.elapsed().as_millis() as u64;
     match &result {
         Ok(QueryResult::Table { rows, affected, .. }) => log_event!(
             log::Level::Info,
             "query_executed",
             "profile_id" => id,
+            "query_id" => query_id,
             "duration_ms" => duration_ms,
             "page" => page,
             "page_size" => page_size,
@@ -105,6 +128,7 @@ pub async fn execute_query(
                 log::Level::Info,
                 "query_executed",
                 "profile_id" => id,
+                "query_id" => query_id,
                 "duration_ms" => duration_ms,
                 "page" => page,
                 "page_size" => page_size,
@@ -118,6 +142,7 @@ pub async fn execute_query(
             log::Level::Info,
             "query_executed",
             "profile_id" => id,
+            "query_id" => query_id,
             "duration_ms" => duration_ms,
             "page" => page,
             "page_size" => page_size,
@@ -130,6 +155,7 @@ pub async fn execute_query(
                 log::Level::Warn,
                 "query_failed",
                 "profile_id" => id,
+                "query_id" => query_id,
                 "duration_ms" => duration_ms,
                 "page" => page,
                 "page_size" => page_size,
@@ -141,6 +167,27 @@ pub async fn execute_query(
         }
     }
     result
+}
+
+#[tauri::command]
+pub async fn cancel_query(state: State<'_, AppState>, query_id: String) -> Result<bool> {
+    let found = {
+        let queries = state.queries.lock().await;
+        match queries.get(&query_id) {
+            Some(token) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    };
+    log_event!(
+        log::Level::Info,
+        "query_cancelled",
+        "query_id" => query_id,
+        "ok" => found,
+    );
+    Ok(found)
 }
 
 async fn fill_edit(driver: &Arc<dyn DatabaseDriver>, query: &str, result: &mut QueryResult) {

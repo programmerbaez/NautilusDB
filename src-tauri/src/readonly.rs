@@ -520,6 +520,7 @@ mod tests {
             group: String::new(),
             color: String::new(),
             order: 0,
+            timeout_secs: 60,
         }
     }
 
