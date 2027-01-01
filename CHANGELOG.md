@@ -5,8 +5,11 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 ### Añadido
 
+- Pruebas unitarias e integración del backend Rust: perfiles, consultas, división de sentencias, SSH, historial, SQLite sobre archivo real y contenedores efímeros para PostgreSQL, MySQL/MariaDB, MongoDB, Redis y TLS/mTLS; script `scripts/ci/coverage.mjs` y job `coverage` en CI que exige una cobertura mínima del 80 % en `query.rs`, `profiles.rs` y `sqlite.rs`.
 - Integración continua reforzada: `cargo fmt --check` en el job `check` y formato Rust corregido en todo el backend; job `audit` con `npm audit --audit-level=low` y `cargo audit` para fallar ante vulnerabilidades conocidas; caché de Cargo con `Swatinem/rust-cache` en todos los jobs Rust, caché npm en los jobs de Node y caché del binario `cargo-audit`; plantillas en español para pull requests e issues de error y mejora en `.github/`; eliminado el archivo local `fase4-release.patch` de la raíz.
 - Explorador de objetos en árbol con metadatos por motor: jerarquía conexión > esquema/base > categoría (Tablas, Vistas, Colecciones, Claves) > objeto > columnas en PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis, con carga diferida por esquema/base, contadores, filtro que conserva la jerarquía y busca en esquemas, categorías, objetos, columnas e índices cacheados, y expansión de objetos con columnas y tipos (en Redis, tipo, TTL y tamaño). Incluye modal **Ver estructura** con pestañas Columnas / Índices / DDL y claves foráneas; acciones contextuales accesibles por clic derecho, indicador o `Menú`/`Mayús+F10` para abrir consulta, copiar nombre calificado, refrescar objeto y ver estructura; métodos `list_schemas`, `list_objects_in_schema` y `describe_object` en `DatabaseDriver` (más `Tunneled`) y comandos Tauri `list_schemas`, `list_objects` y `describe_object`; pruebas Rust por motor y pruebas Playwright del árbol en los cinco motores, carga diferida, detalle, filtro y acciones contextuales.
 - Gestión avanzada de conexiones: duplicar un perfil desde el menú contextual con id propio, nombre único y sin conexión activa; exportar e importar perfiles en JSON versionado (`nautilusdb-profiles` v1) sin contraseñas ni secretos, con previsualización de conflictos por identificador o nombre y estrategias para omitir, reemplazar o renombrar (conservando el id local al reemplazar por nombre y limpiando secretos/conexiones si cambian los datos de conexión); campos de grupo/carpeta, color y orden en `ConnectionProfile` con agrupación en el Sidebar; modo **Solo lectura** por perfil indicado en la UI y aplicado en backend (`execute_query`, `run_script`, `import_sql`, `import_rows` y edición) con error `readonly` accionable; estado de conexión visible y reconexión automática acotada ante caídas de red; pruebas unitarias Rust de validación, exportación/importación y bloqueo de escritura, y pruebas Playwright de duplicado, agrupación, importación con estrategias, solo lectura y reconexión.
@@ -125,9 +128,15 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 - **Exportar datos** en resultados abre ahora un diálogo de opciones específico del formato elegido y la barra de resultados se reorganiza en una sola fila desplazable para seguir siendo usable con zoom del 200 %.
 - El snapshot de sesión persiste los anchos de columna por pestaña y la pestaña conserva por separado la consulta ejecutada original y la consulta aplicada con `ORDER BY` o paginación, de modo que refrescar o paginar no pierde el texto ni el historial del usuario.
 
+### Corregido
+
+- Los tipos de columna de PostgreSQL se normalizan sin distinguir mayúsculas (`INT4`, `NUMERIC`, `JSONB`, `TIMESTAMPTZ`, `BYTEA`, etc.) para clasificar correctamente los valores; las sentencias `SELECT` ya no suman sus filas a las filas afectadas de un script.
+- Las pruebas de integración con contenedores solo se ejecutan cuando Docker está en modo de contenedores Linux, de modo que en Windows con contenedores Windows se omiten en lugar de fallar.
+
 ### Documentación
 
 - `CONTRIBUTING.md` actualizado con las plantillas de contribución, `cargo fmt --check`, las auditorías npm/Rust, la caché de CI y el job `audit`.
+- `CONTRIBUTING.md` y `README.md` documentan las pruebas del backend Rust, los contenedores efímeros, el comando de cobertura y el job `coverage` de CI.
 - `README.md` y la ayuda integrada documentan el explorador en árbol de los cinco motores, la carga diferida, el filtro jerárquico, las columnas, índices y DDL, las acciones contextuales y la navegación por teclado.
 - `README.md` reescrito con todas las funciones, límites conocidos, modelo de seguridad, accesibilidad y teclado, actualizaciones y guía de desarrollo.
 - `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe, el job `a11y` de CI y el benchmark de paginación.

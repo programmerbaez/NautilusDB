@@ -224,7 +224,7 @@ test('Acerca de muestra versión, licencia, repositorio y ruta de configuración
   await openApp(page);
   await page.getByRole('button', { name: 'Acerca de' }).click();
   const dialog = page.getByRole('dialog', { name: 'Acerca de NautilusDB' });
-  await expect(dialog.getByText('v0.1.0', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('v1.0.0', { exact: true })).toBeVisible();
   await expect(dialog).toContainText('MIT');
   const link = dialog.getByRole('link', {
     name: 'https://github.com/programmerbaez/NautilusDB'

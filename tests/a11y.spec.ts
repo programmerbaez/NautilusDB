@@ -77,7 +77,7 @@ for (const theme of themes) {
       await page.getByRole('button', { name: 'Acerca de' }).click();
       const dialog = page.getByRole('dialog', { name: 'Acerca de NautilusDB' });
       await expect(dialog).toBeVisible();
-      await expect(dialog.getByText('v0.1.0', { exact: true })).toBeVisible();
+      await expect(dialog.getByText('v1.0.0', { exact: true })).toBeVisible();
       await expectAccessible(page, `diálogo acerca de (${theme})`);
     });
   });

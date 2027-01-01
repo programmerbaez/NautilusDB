@@ -15,11 +15,13 @@ pub fn docker_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         Command::new("docker")
-            .args(["info"])
-            .stdout(Stdio::null())
+            .args(["info", "--format", "{{.OSType}}"])
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
+            .output()
+            .map(|output| {
+                output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "linux"
+            })
             .unwrap_or(false)
     })
 }

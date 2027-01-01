@@ -1,6 +1,6 @@
-{"$schema":"https://schema.tauri.app/config/2","productName":"NautilusDB","version":"0.1.0","identifier":"io.github.nautilusdb",
+{"$schema":"https://schema.tauri.app/config/2","productName":"NautilusDB","version":"1.0.0","identifier":"io.github.nautilusdb",
 "build":{"beforeDevCommand":"npm run dev","devUrl":"http://localhost:1420","beforeBuildCommand":"npm run build","frontendDist":"../dist"},
 "app":{"windows":[{"title":"NautilusDB","width":1200,"height":780,"minWidth":800,"minHeight":520,"titleBarStyle":"Overlay","hiddenTitle":true}],
 "security":{"csp":"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"}},
 "bundle":{"active":true,"targets":"all","createUpdaterArtifacts":true,"category":"DeveloperTool","license":"MIT","publisher":"programmerbaez","shortDescription":"Cliente gráfico para bases de datos relacionales y no relacionales","icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"],"macOS":{"minimumSystemVersion":"12.0","signingIdentity":"-"}},
-"plugins":{"updater":{"pubkey":"REEMPLAZAR_CON_CLAVE_PUBLICA_DE_TAURI_SIGNER","endpoints":["https://github.com/programmerbaez/NautilusDB/releases/latest/download/latest.json"],"windows":{"installMode":"passive"}}}}
+"plugins":{"updater":{"pubkey":"dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1Q0Y3QzhERDlEQ0U0MDgKUldRSTVOelpqWHpQMVVHQVh2L1kwcWIySnJ0ZUp4THpWN0dzeEEyT3llV2g3TGVGaFNIMmQwM3AK","endpoints":["https://github.com/programmerbaez/NautilusDB/releases/latest/download/latest.json"],"windows":{"installMode":"passive"}}}}

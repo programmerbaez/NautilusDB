@@ -48,7 +48,7 @@ describe('tauri-bridge fuera de Tauri', () => {
 
 describe('tauri-bridge: perfiles', () => {
   it('mapea getAppInfo, listProfiles y checkUpdate', async () => {
-    const info = { version: '0.1.0', os: 'macos', license: 'MIT', repository: 'r', configPath: null };
+    const info = { version: '1.0.0', os: 'macos', license: 'MIT', repository: 'r', configPath: null };
     core.invoke.mockResolvedValueOnce(info);
     await expect(bridge.getAppInfo()).resolves.toBe(info);
     expect(core.invoke).toHaveBeenLastCalledWith('app_info');

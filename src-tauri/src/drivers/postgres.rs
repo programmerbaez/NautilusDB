@@ -24,7 +24,7 @@ use crate::{
 };
 
 fn pg_kind(type_name: &str) -> CellKind {
-    match type_name {
+    match type_name.to_ascii_lowercase().as_str() {
         "bool" => CellKind::Bool,
         "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" => CellKind::Number,
         "json" | "jsonb" => CellKind::Json,
@@ -43,7 +43,8 @@ pub(crate) fn pg_cell(type_name: &str, raw: Option<&str>) -> Cell {
     let Some(raw) = raw else {
         return Cell::Null;
     };
-    match pg_kind(type_name) {
+    let normalized = type_name.to_ascii_lowercase();
+    match pg_kind(&normalized) {
         CellKind::Bool => match raw {
             "t" | "true" | "1" => Cell::boolean(true),
             "f" | "false" | "0" => Cell::boolean(false),
@@ -51,7 +52,7 @@ pub(crate) fn pg_cell(type_name: &str, raw: Option<&str>) -> Cell {
         },
         CellKind::Number => Cell::number(raw),
         CellKind::Json => Cell::json(raw),
-        CellKind::Date => Cell::date(match type_name {
+        CellKind::Date => Cell::date(match normalized.as_str() {
             "timestamp" => iso_datetime(raw, false),
             "timestamptz" => iso_datetime(raw, true),
             _ => raw.to_string(),
@@ -207,7 +208,11 @@ impl PostgresDriver {
                         (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
                     while let Some(item) = stream.try_next().await? {
                         match item {
-                            Either::Left(done) => out.affected += done.rows_affected(),
+                            Either::Left(done) => {
+                                if out.columns.is_empty() {
+                                    out.affected += done.rows_affected();
+                                }
+                            }
                             Either::Right(row) => {
                                 if out.columns.is_empty() {
                                     out.columns = row
@@ -810,6 +815,26 @@ mod tests {
         assert_eq!(pg_cell("text", Some("hola")), Cell::text("hola"));
         assert_eq!(pg_column("flag", "bool").kind, CellKind::Bool);
         assert_eq!(pg_column("data", "bytea").kind, CellKind::Binary);
+    }
+
+    #[test]
+    fn mapea_tipos_postgres_en_mayusculas() {
+        assert_eq!(pg_column("id", "INT4").kind, CellKind::Number);
+        assert_eq!(pg_cell("INT4", Some("1")), Cell::number("1"));
+        assert_eq!(pg_cell("NUMERIC", Some("12.50")), Cell::number("12.50"));
+        assert_eq!(pg_cell("BOOL", Some("t")), Cell::boolean(true));
+        assert_eq!(
+            pg_cell("JSONB", Some(r#"{"a":1}"#)),
+            Cell::json(r#"{"a":1}"#)
+        );
+        assert_eq!(
+            pg_cell("TIMESTAMPTZ", Some("2026-12-30 12:34:56.5+00")),
+            Cell::date("2026-12-30T12:34:56.5+00:00")
+        );
+        assert_eq!(
+            pg_cell("BYTEA", Some(r"\x00ff")),
+            Cell::binary(&[0x00, 0xff])
+        );
     }
 
     #[test]

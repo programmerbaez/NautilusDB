@@ -1839,7 +1839,7 @@ export function mockTauri(options: MockOptions = {}) {
     switch (command) {
       case 'app_info':
         return {
-          version: '0.1.0',
+          version: '1.0.0',
           os: 'macOS',
           license: 'MIT',
           repository: 'https://github.com/programmerbaez/NautilusDB',
