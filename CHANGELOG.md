@@ -7,6 +7,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Añadido
 
+- Integración continua reforzada: `cargo fmt --check` en el job `check` y formato Rust corregido en todo el backend; job `audit` con `npm audit --audit-level=low` y `cargo audit` para fallar ante vulnerabilidades conocidas; caché de Cargo con `Swatinem/rust-cache` en todos los jobs Rust, caché npm en los jobs de Node y caché del binario `cargo-audit`; plantillas en español para pull requests e issues de error y mejora en `.github/`; eliminado el archivo local `fase4-release.patch` de la raíz.
 - Explorador de objetos en árbol con metadatos por motor: jerarquía conexión > esquema/base > categoría (Tablas, Vistas, Colecciones, Claves) > objeto > columnas en PostgreSQL, MariaDB/MySQL, SQLite, MongoDB y Redis, con carga diferida por esquema/base, contadores, filtro que conserva la jerarquía y busca en esquemas, categorías, objetos, columnas e índices cacheados, y expansión de objetos con columnas y tipos (en Redis, tipo, TTL y tamaño). Incluye modal **Ver estructura** con pestañas Columnas / Índices / DDL y claves foráneas; acciones contextuales accesibles por clic derecho, indicador o `Menú`/`Mayús+F10` para abrir consulta, copiar nombre calificado, refrescar objeto y ver estructura; métodos `list_schemas`, `list_objects_in_schema` y `describe_object` en `DatabaseDriver` (más `Tunneled`) y comandos Tauri `list_schemas`, `list_objects` y `describe_object`; pruebas Rust por motor y pruebas Playwright del árbol en los cinco motores, carga diferida, detalle, filtro y acciones contextuales.
 - Gestión avanzada de conexiones: duplicar un perfil desde el menú contextual con id propio, nombre único y sin conexión activa; exportar e importar perfiles en JSON versionado (`nautilusdb-profiles` v1) sin contraseñas ni secretos, con previsualización de conflictos por identificador o nombre y estrategias para omitir, reemplazar o renombrar (conservando el id local al reemplazar por nombre y limpiando secretos/conexiones si cambian los datos de conexión); campos de grupo/carpeta, color y orden en `ConnectionProfile` con agrupación en el Sidebar; modo **Solo lectura** por perfil indicado en la UI y aplicado en backend (`execute_query`, `run_script`, `import_sql`, `import_rows` y edición) con error `readonly` accionable; estado de conexión visible y reconexión automática acotada ante caídas de red; pruebas unitarias Rust de validación, exportación/importación y bloqueo de escritura, y pruebas Playwright de duplicado, agrupación, importación con estrategias, solo lectura y reconexión.
 - Autenticación SSH con contraseña, clave privada (passphrase opcional) y `ssh-agent` (`SSH_AUTH_SOCK` en Unix y agente OpenSSH en Windows), con selector en **Nueva conexión / Editar conexión** y el secreto correspondiente guardado en el llavero.
@@ -98,6 +99,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Cambiado
 
+- Dependencias Rust actualizadas para eliminar vulnerabilidades conocidas: `sqlx` 0.9.1 (SQLite, PostgreSQL y MySQL con `mysql-rsa`), `keyring` 4.2.0 y sus transitivas `zbus`/`zvariant`; las consultas SQL dinámicas pasan por `sqlx::AssertSqlSafe` tras revisar su construcción y citado de identificadores.
 - Paleta de ambos temas ajustada para cumplir contraste AA (texto ≥ 4.5:1, controles ≥ 3:1) y controles ampliados (32 px de alto y 24 px de objetivo táctil mínimo, separador de 24 px).
 - Diálogos migrados a `<dialog>` nativo con título enfocable, cierre con `Escape` y foco devuelto al control de origen.
 - La ventana mínima de 800×520 y el zoom del 200 % mantienen la interfaz usable: cabecera adaptable, área de trabajo desplazable y diálogos con desplazamiento vertical.
@@ -125,6 +127,7 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Documentación
 
+- `CONTRIBUTING.md` actualizado con las plantillas de contribución, `cargo fmt --check`, las auditorías npm/Rust, la caché de CI y el job `audit`.
 - `README.md` y la ayuda integrada documentan el explorador en árbol de los cinco motores, la carga diferida, el filtro jerárquico, las columnas, índices y DDL, las acciones contextuales y la navegación por teclado.
 - `README.md` reescrito con todas las funciones, límites conocidos, modelo de seguridad, accesibilidad y teclado, actualizaciones y guía de desarrollo.
 - `CONTRIBUTING.md` ampliado con convenciones de accesibilidad, pruebas Playwright/axe, el job `a11y` de CI y el benchmark de paginación.

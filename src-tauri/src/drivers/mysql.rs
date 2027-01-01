@@ -143,7 +143,7 @@ impl MySqlDriver {
             Page::new(page, page_size)
         };
         let outcome: std::result::Result<(), sqlx::Error> = async {
-            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sql));
+            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             while let Some(item) = stream.try_next().await? {
                 match item {
                     Either::Left(done) => out.affected += done.rows_affected(),
@@ -306,7 +306,9 @@ impl DatabaseDriver for MySqlDriver {
 
     async fn run_script(&self, script: &str) -> Result<u64> {
         let mut connection = self.pool.acquire().await?;
-        let outcome = (&mut *connection).execute(sqlx::raw_sql(script)).await;
+        let outcome = (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(script)))
+            .await;
         (&mut *connection)
             .execute(sqlx::raw_sql("ROLLBACK"))
             .await?;
@@ -511,7 +513,7 @@ impl DatabaseDriver for MySqlDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in changes.iter().chain(keys.iter()) {
             query = mysql_bind(query, &item.cell);
         }
@@ -540,7 +542,7 @@ impl DatabaseDriver for MySqlDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::insert_sql(&table_ref, &values, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &values {
             query = mysql_bind(query, &item.cell);
         }
@@ -569,7 +571,7 @@ impl DatabaseDriver for MySqlDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &keys {
             query = mysql_bind(query, &item.cell);
         }
@@ -589,9 +591,11 @@ impl DatabaseDriver for MySqlDriver {
 
     async fn table_ddl(&self, schema: &str, name: &str) -> Result<String> {
         let table_ref = transfer::sql_table_ref(schema, name, transfer::Dialect::Mysql);
-        let row = sqlx::query(&format!("SHOW CREATE TABLE {table_ref}"))
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SHOW CREATE TABLE {table_ref}"
+        )))
+        .fetch_optional(&self.pool)
+        .await?;
         let row = row.ok_or_else(|| {
             AppError::Invalid(format!("No se encontró la definición de \"{name}\"."))
         })?;
@@ -609,7 +613,10 @@ impl DatabaseDriver for MySqlDriver {
             .await
             .map_err(|error| ImportFailure::Before(error.into()))?;
         for (index, statement) in statements.iter().enumerate() {
-            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+            if let Err(error) = (&mut *tx)
+                .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(statement.as_str())))
+                .await
+            {
                 let _ = tx.rollback().await;
                 return Err(ImportFailure::Statement {
                     index,

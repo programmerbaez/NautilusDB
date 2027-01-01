@@ -232,7 +232,7 @@ async fn legacy_pg(
         let skip = page.saturating_mul(page_size);
         let mut skipped = 0usize;
         let mut ids = Vec::new();
-        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(query));
+        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(query)));
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if skipped < skip {
@@ -279,7 +279,7 @@ async fn legacy_mysql(
         let skip = page.saturating_mul(page_size);
         let mut skipped = 0usize;
         let mut ids = Vec::new();
-        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(query));
+        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(query)));
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if skipped < skip {
@@ -328,7 +328,7 @@ async fn legacy_sqlite(
         let skip = page.saturating_mul(page_size);
         let mut skipped = 0usize;
         let mut ids = Vec::new();
-        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(query));
+        let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(query)));
         while let Some(item) = stream.try_next().await? {
             if let Either::Right(row) = item {
                 if skipped < skip {
@@ -396,7 +396,9 @@ async fn bench_sqlite(settings: &Settings) -> BenchResult<()> {
             digit_from(),
             settings.rows
         );
-        (&mut *connection).execute(sqlx::raw_sql(&insert)).await?;
+        (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(insert)))
+            .await?;
     }
     let seed_ms = seeded.elapsed().as_secs_f64() * 1000.0;
 
@@ -489,7 +491,9 @@ async fn bench_postgres(settings: &Settings) -> BenchResult<()> {
              SELECT g, 'fila-' || g, g % 1000 FROM generate_series(1, {}) AS g",
             settings.rows
         );
-        (&mut *connection).execute(sqlx::raw_sql(&insert)).await?;
+        (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(insert)))
+            .await?;
     }
     let seed_ms = seeded.elapsed().as_secs_f64() * 1000.0;
 
@@ -588,7 +592,9 @@ async fn bench_mysql(settings: &Settings) -> BenchResult<()> {
             digit_from(),
             settings.rows
         );
-        (&mut *connection).execute(sqlx::raw_sql(&insert)).await?;
+        (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(insert)))
+            .await?;
     }
     let seed_ms = seeded.elapsed().as_secs_f64() * 1000.0;
 

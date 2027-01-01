@@ -118,7 +118,7 @@ impl SqliteDriver {
             Page::new(page, page_size)
         };
         let outcome: std::result::Result<(), sqlx::Error> = async {
-            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sql));
+            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             while let Some(item) = stream.try_next().await? {
                 match item {
                     Either::Left(done) => out.affected += done.rows_affected(),
@@ -193,9 +193,9 @@ impl SqliteDriver {
 }
 
 fn sqlite_bind<'q>(
-    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     cell: &'q Cell,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     match cell {
         Cell::Null => query.bind(Option::<String>::None),
         Cell::Binary { .. } => query.bind(edit::bind_bytes(cell)),
@@ -257,7 +257,9 @@ impl DatabaseDriver for SqliteDriver {
             "SELECT name, type FROM {quoted}.sqlite_master \
              WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY 1"
         );
-        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter()
             .map(|row| {
                 Ok(DbObject {
@@ -305,7 +307,9 @@ impl DatabaseDriver for SqliteDriver {
 
     async fn run_script(&self, script: &str) -> Result<u64> {
         let mut connection = self.pool.acquire().await?;
-        let outcome = (&mut *connection).execute(sqlx::raw_sql(script)).await;
+        let outcome = (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(script)))
+            .await;
         // Si el script dejó una transacción abierta se descarta; sin ella, falla sin efectos.
         let _ = (&mut *connection).execute(sqlx::raw_sql("ROLLBACK")).await;
         Ok(outcome?.rows_affected())
@@ -321,7 +325,9 @@ impl DatabaseDriver for SqliteDriver {
             "PRAGMA table_info({})",
             transfer::quote_identifier(name, transfer::Dialect::Sqlite)
         );
-        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?;
         let pk_rows = rows
             .iter()
             .filter(|row| row.try_get::<i64, _>(5).unwrap_or(0) > 0)
@@ -398,7 +404,7 @@ impl DatabaseDriver for SqliteDriver {
             }
         };
 
-        let fk_rows = sqlx::query(&pragma("foreign_key_list"))
+        let fk_rows = sqlx::query(sqlx::AssertSqlSafe(pragma("foreign_key_list")))
             .fetch_all(&self.pool)
             .await?;
         let mut foreign_keys: Vec<ObjectForeignKey> = Vec::new();
@@ -426,7 +432,7 @@ impl DatabaseDriver for SqliteDriver {
             }
         }
 
-        let index_rows = sqlx::query(&pragma("index_list"))
+        let index_rows = sqlx::query(sqlx::AssertSqlSafe(pragma("index_list")))
             .fetch_all(&self.pool)
             .await?;
         let mut indexes: Vec<ObjectIndex> = Vec::new();
@@ -436,9 +442,11 @@ impl DatabaseDriver for SqliteDriver {
             let origin: String = row.try_get(3)?;
             let primary = origin == "pk";
             let quoted_index = transfer::quote_identifier(&index_name, transfer::Dialect::Sqlite);
-            let info_rows = sqlx::query(&format!("PRAGMA index_info({quoted_index})"))
-                .fetch_all(&self.pool)
-                .await?;
+            let info_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA index_info({quoted_index})"
+            )))
+            .fetch_all(&self.pool)
+            .await?;
             let mut index_columns = Vec::new();
             for info in &info_rows {
                 if let Ok(Some(column)) = info.try_get::<Option<String>, _>(2) {
@@ -517,7 +525,7 @@ impl DatabaseDriver for SqliteDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in changes.iter().chain(keys.iter()) {
             query = sqlite_bind(query, &item.cell);
         }
@@ -546,7 +554,7 @@ impl DatabaseDriver for SqliteDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::insert_sql(&table_ref, &values, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &values {
             query = sqlite_bind(query, &item.cell);
         }
@@ -575,7 +583,7 @@ impl DatabaseDriver for SqliteDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &keys {
             query = sqlite_bind(query, &item.cell);
         }
@@ -624,7 +632,10 @@ impl DatabaseDriver for SqliteDriver {
             .await
             .map_err(|error| ImportFailure::Before(error.into()))?;
         for (index, statement) in statements.iter().enumerate() {
-            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+            if let Err(error) = (&mut *tx)
+                .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(statement.as_str())))
+                .await
+            {
                 let _ = tx.rollback().await;
                 return Err(ImportFailure::Statement {
                     index,

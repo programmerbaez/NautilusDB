@@ -4,7 +4,7 @@ Gracias por querer mejorar NautilusDB. Esta guía explica cómo preparar el ento
 
 ## Antes de empezar
 
-- Describe el problema o la propuesta en un issue antes de cambios grandes.
+- Describe el problema o la propuesta en un issue antes de cambios grandes; usa las plantillas de `.github/ISSUE_TEMPLATE/` (error o mejora) y de pull request.
 - Trabaja en una rama desde `main` y mantén los cambios enfocados.
 - Los mensajes de commit siguen [Conventional Commits](https://www.conventionalcommits.org/es/v1.0.0/) en español, por ejemplo `feat: traducir mensajes de error`, `fix: corregir tiempo de espera SSH` o `docs: ampliar modelo de seguridad`.
 - Todo lo aportado se publica bajo la licencia MIT del proyecto.
@@ -14,7 +14,7 @@ Gracias por querer mejorar NautilusDB. Esta guía explica cómo preparar el ento
 Requisitos:
 
 - **Node.js 22** y npm (versión usada en CI).
-- **Rust stable** con Cargo, Clippy y rustfmt instalados con `rustup` (CI usa `dtolnay/rust-toolchain@stable` con `clippy`).
+- **Rust stable** con Cargo, Clippy y rustfmt instalados con `rustup` (CI usa `dtolnay/rust-toolchain@stable` con `clippy` y `rustfmt`). Para auditar dependencias localmente instala `cargo-audit` con `cargo install cargo-audit --locked`.
 - **Requisitos de Tauri v2** según el sistema operativo:
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
   - **Windows:** Visual Studio Build Tools con el componente MSVC y WebView2.
@@ -56,6 +56,7 @@ Puesta en marcha:
 - `docs/pagination-benchmark.md`: metodología, resultados medidos y comandos para reproducir el benchmark.
 - `scripts/`: utilidades de versión, notas de release y verificación de artefactos.
 - `.github/workflows/`: `ci.yml`, `release.yml` y `beta-channel.yml`.
+- `.github/pull_request_template.md` y `.github/ISSUE_TEMPLATE/`: plantillas en español para pull requests e issues de error y mejora.
 
 ## Convenciones de código
 
@@ -105,8 +106,11 @@ Ejecuta antes de enviar un cambio:
 | Tipos y Svelte | `npm run check` |
 | Compilación del frontend | `npm run build` |
 | Pruebas de accesibilidad, teclado y maquetación | `npm run test:a11y` |
+| Formato Rust (como CI) | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` |
 | Clippy (como CI) | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
 | Pruebas Rust | `cargo test --manifest-path src-tauri/Cargo.toml` |
+| Auditoría npm | `npm audit --audit-level=low` |
+| Auditoría Rust | `cargo audit --file src-tauri/Cargo.lock` |
 | Compilar binario | `cargo build --manifest-path src-tauri/Cargo.toml` |
 | Benchmark de paginación (1M filas, SQLite) | `cargo run --manifest-path src-tauri/Cargo.toml --release --example bench_pagination -- sqlite` |
 | Versión del binario | `./src-tauri/target/debug/nautilusdb --version` → `NautilusDB <versión>` |
@@ -142,7 +146,7 @@ La primera vez ejecuta `npx playwright install chromium` (en CI se usa `--with-d
 
 `src-tauri/tests/ssh_integration.rs` valida el túnel contra un servidor SSH efímero: host conocido con contraseña, clave privada y `ssh-agent`; host desconocido que pide la huella SHA256 y solo escribe `known_hosts` tras confirmarla (y rechaza una huella que no coincide); clave de host cambiada rechazada sin modificar `known_hosts`; y recuperación del túnel tras un corte con proxy TCP más fallo claro cuando deja de poder reconectarse. Requiere `NAUTILUSDB_SSH_TEST=1`, `ssh-keygen`, `ssh-keyscan`, `ssh-agent`/`ssh-add` y un servidor SSH escuchando en `NAUTILUSDB_SSH_HOST:NAUTILUSDB_SSH_PORT` (por defecto `127.0.0.1:2222`), usuario `NAUTILUSDB_SSH_USER` (por defecto `nautilus`) con contraseña `NAUTILUSDB_SSH_PASSWORD` (por defecto `nautilus-pass`) y la clave pública de `NAUTILUSDB_SSH_KEY` (por defecto `ssh-it/client_ed25519`) autorizada; `NAUTILUSDB_SSH_KNOWN_HOSTS` apunta al `known_hosts` del servidor (por defecto `ssh-it/known_hosts`) y `NAUTILUSDB_SSH_TARGET_HOST` al host del eco TCP destino. El script `scripts/ci/ssh-keys.sh DIRECTORIO` genera la clave ed25519 efímera del cliente y el job `ssh-integration` de CI levanta `lscr.io/linuxserver/openssh-server`, crea `known_hosts` con `ssh-keyscan` y ejecuta `cargo test --test ssh_integration -- --nocapture --test-threads=1`. Sin `NAUTILUSDB_SSH_TEST=1` las pruebas se omiten.
 
-CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu los jobs `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto), `ssh-integration` (servidor OpenSSH efímero en contenedor y `cargo test --test ssh_integration`), `tls-integration` (certificados OpenSSL, contenedores PostgreSQL, MariaDB, MongoDB y Redis y `cargo test --test tls_integration`), `multidb-integration` (contenedores PostgreSQL 16 y MariaDB 11 con dos bases cada uno y `cargo test --test multi_database_integration`), `redis-integration` y `mongodb-integration`, y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
+CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu los jobs `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto), `ssh-integration` (servidor OpenSSH efímero en contenedor y `cargo test --test ssh_integration`), `tls-integration` (certificados OpenSSL, contenedores PostgreSQL, MariaDB, MongoDB y Redis y `cargo test --test tls_integration`), `multidb-integration` (contenedores PostgreSQL 16 y MariaDB 11 con dos bases cada uno y `cargo test --test multi_database_integration`), `redis-integration` y `mongodb-integration`, y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, `cargo fmt --check`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`. El job `audit` ejecuta `npm audit --audit-level=low` y `cargo audit` para fallar ante vulnerabilidades conocidas. Todos los jobs Rust usan `Swatinem/rust-cache` para cachear Cargo y los jobs de Node usan la caché de `actions/setup-node`; el job de auditoría también cachea el binario de `cargo-audit`.
 
 ### Comprobación manual recomendada
 

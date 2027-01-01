@@ -24,7 +24,11 @@ pub fn init(config_dir: &Path) {
     };
     let _ = LOG_PATH.set(path);
     if SINK.set(sink).is_ok() && log::set_boxed_logger(Box::new(Logger)).is_ok() {
-        let level = if cfg!(debug_assertions) { LevelFilter::Debug } else { LevelFilter::Info };
+        let level = if cfg!(debug_assertions) {
+            LevelFilter::Debug
+        } else {
+            LevelFilter::Info
+        };
         log::set_max_level(level);
     }
 }
@@ -41,7 +45,12 @@ pub fn tail(max_lines: usize) -> Vec<String> {
     let Ok(content) = fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut lines: Vec<String> = content.lines().rev().take(max_lines).map(String::from).collect();
+    let mut lines: Vec<String> = content
+        .lines()
+        .rev()
+        .take(max_lines)
+        .map(String::from)
+        .collect();
     lines.reverse();
     lines
 }
@@ -86,7 +95,9 @@ fn format_line(level: Level, event: &str, fields: &[(&str, Value)]) -> String {
 }
 
 pub fn now_utc() -> String {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let secs = since.as_secs();
     let (year, month, day) = civil_from_days((secs / 86_400) as i64);
     let time = secs % 86_400;
@@ -206,7 +217,11 @@ impl SinkState {
             let _ = fs::rename(rotated(&self.path, i), rotated(&self.path, i + 1));
         }
         let _ = fs::rename(&self.path, rotated(&self.path, 1));
-        match OpenOptions::new().create(true).append(true).open(&self.path) {
+        match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
             Ok(file) => {
                 self.file = file;
                 self.size = 0;
@@ -219,7 +234,10 @@ impl SinkState {
 }
 
 fn rotated(path: &Path, index: usize) -> PathBuf {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("nautilus");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("nautilus");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("log");
     path.with_file_name(format!("{stem}.{index}.{ext}"))
 }
@@ -266,10 +284,7 @@ pub fn redact(input: &str) -> String {
         .replace_all(input, "[CLAVE PRIVADA REDACTADA]")
         .into_owned();
     out = rules.uri.replace_all(&out, "${1}${2}:***@").into_owned();
-    out = rules
-        .bearer
-        .replace_all(&out, "${1} ***")
-        .into_owned();
+    out = rules.bearer.replace_all(&out, "${1} ***").into_owned();
     out = rules.jwt.replace_all(&out, "***").into_owned();
     out = rules
         .key_value
@@ -354,15 +369,15 @@ mod tests {
     #[test]
     fn redacts_password_pairs_and_json_fields() {
         assert_eq!(redact("password=hunter2 host=db"), "password=*** host=db");
-        assert_eq!(redact("PGPASSWORD=\"secreto\" user=app"), "PGPASSWORD=\"***\" user=app");
+        assert_eq!(
+            redact("PGPASSWORD=\"secreto\" user=app"),
+            "PGPASSWORD=\"***\" user=app"
+        );
         assert_eq!(
             redact(r#"{"user":"ana","password":"hunter2"}"#),
             r#"{"user":"ana","password":"***"}"#
         );
-        assert_eq!(
-            redact("passphrase: 'mifrase'"),
-            "passphrase: '***'"
-        );
+        assert_eq!(redact("passphrase: 'mifrase'"), "passphrase: '***'");
     }
 
     #[test]
@@ -375,10 +390,7 @@ mod tests {
             redact("token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.firma_segura"),
             "token=***"
         );
-        assert_eq!(
-            redact("api_key: sk-1234567890abcdef"),
-            "api_key: ***"
-        );
+        assert_eq!(redact("api_key: sk-1234567890abcdef"), "api_key: ***");
     }
 
     #[test]
@@ -407,8 +419,7 @@ mod tests {
                 (
                     "message",
                     Value::String(
-                        "fallo postgres://admin:s3cr3t@db.local:5432/app password=hunter2"
-                            .into(),
+                        "fallo postgres://admin:s3cr3t@db.local:5432/app password=hunter2".into(),
                     ),
                 ),
                 ("password", Value::String("oculta".into())),
@@ -442,7 +453,10 @@ mod tests {
             sink.write_line(&format!("linea-{i:02}"));
         }
         let active = fs::metadata(&path).unwrap().len();
-        assert!(active <= 120, "el log activo supera el tamaño máximo: {active}");
+        assert!(
+            active <= 120,
+            "el log activo supera el tamaño máximo: {active}"
+        );
         assert!(rotated(&path, 1).exists());
         assert!(rotated(&path, 2).exists());
         assert!(!rotated(&path, 3).exists());

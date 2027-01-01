@@ -24,7 +24,12 @@ pub enum Channel {
 
 impl Channel {
     pub fn parse(value: Option<&str>) -> Result<Self> {
-        match value.unwrap_or("stable").trim().to_ascii_lowercase().as_str() {
+        match value
+            .unwrap_or("stable")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "" | "stable" => Ok(Self::Stable),
             "beta" => Ok(Self::Beta),
             other => Err(AppError::Invalid(format!(
@@ -130,12 +135,10 @@ async fn install_inner(app: &AppHandle, channel: Channel) -> Result<()> {
     Ok(())
 }
 
-fn build_updater(
-    app: &AppHandle,
-    channel: Channel,
-) -> Result<tauri_plugin_updater::Updater> {
+fn build_updater(app: &AppHandle, channel: Channel) -> Result<tauri_plugin_updater::Updater> {
     let pubkey = configured_pubkey(app)?;
-    let endpoint = Url::parse(channel.endpoint()).map_err(|error| map_updater_error(error.into()))?;
+    let endpoint =
+        Url::parse(channel.endpoint()).map_err(|error| map_updater_error(error.into()))?;
     app.updater_builder()
         .endpoints(vec![endpoint])
         .map_err(map_updater_error)?

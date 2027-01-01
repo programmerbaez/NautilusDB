@@ -179,8 +179,8 @@ pub async fn duplicate_profile(
 
 #[tauri::command]
 pub async fn export_profiles(app: AppHandle) -> Result<String> {
-    let result = profiles::load(&app)
-        .and_then(|all| profiles::export_json(&all, crate::logging::now_utc()));
+    let result =
+        profiles::load(&app).and_then(|all| profiles::export_json(&all, crate::logging::now_utc()));
     match &result {
         Ok(_) => log_event!(
             log::Level::Info,
@@ -275,11 +275,7 @@ pub async fn test_connection(
         profiles::validate(&profile)?;
         let password = resolve(password, &profile.id, &profile.id)?;
         let ssh_secret = resolve(ssh_secret, &profile.id, &ssh_key(&profile.id))?;
-        let tls_passphrase = resolve(
-            tls_key_passphrase,
-            &profile.id,
-            &tls_key(&profile.id),
-        )?;
+        let tls_passphrase = resolve(tls_key_passphrase, &profile.id, &tls_key(&profile.id))?;
         let driver = drivers::connect_with_trust(
             &profile,
             password.as_deref(),
@@ -297,7 +293,13 @@ pub async fn test_connection(
     match &result {
         Ok(()) => diagnostics::connection_event("connection_tested", &profile, elapsed, true, None),
         Err(error) => {
-            diagnostics::connection_event("connection_test_failed", &profile, elapsed, false, Some(error.code().as_str()));
+            diagnostics::connection_event(
+                "connection_test_failed",
+                &profile,
+                elapsed,
+                false,
+                Some(error.code().as_str()),
+            );
             diagnostics::record_error("test_connection", error);
         }
     }
@@ -345,7 +347,13 @@ pub async fn connect(
     match &result {
         Ok(_) => diagnostics::connection_event("connection_opened", &profile, elapsed, true, None),
         Err(error) => {
-            diagnostics::connection_event("connection_failed", &profile, elapsed, false, Some(error.code().as_str()));
+            diagnostics::connection_event(
+                "connection_failed",
+                &profile,
+                elapsed,
+                false,
+                Some(error.code().as_str()),
+            );
             diagnostics::record_error("connect", error);
         }
     }

@@ -133,7 +133,7 @@ impl PostgresDriver {
             Page::new(page, page_size)
         };
         let outcome: std::result::Result<(), sqlx::Error> = async {
-            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sql));
+            let mut stream = (&mut *connection).fetch_many(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             while let Some(item) = stream.try_next().await? {
                 match item {
                     Either::Left(done) => out.affected += done.rows_affected(),
@@ -285,7 +285,9 @@ impl DatabaseDriver for PostgresDriver {
 
     async fn run_script(&self, script: &str) -> Result<u64> {
         let mut connection = self.pool.acquire().await?;
-        let outcome = (&mut *connection).execute(sqlx::raw_sql(script)).await;
+        let outcome = (&mut *connection)
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(script)))
+            .await;
         (&mut *connection)
             .execute(sqlx::raw_sql("ROLLBACK"))
             .await?;
@@ -478,7 +480,7 @@ impl DatabaseDriver for PostgresDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::update_sql(&table_ref, &changes, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in changes.iter().chain(keys.iter()) {
             query = query.bind(edit::bind_text(&item.cell));
         }
@@ -507,7 +509,7 @@ impl DatabaseDriver for PostgresDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::insert_sql(&table_ref, &values, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &values {
             query = query.bind(edit::bind_text(&item.cell));
         }
@@ -536,7 +538,7 @@ impl DatabaseDriver for PostgresDriver {
         let dialect = transfer::dialect(self.engine());
         let table_ref = transfer::sql_table_ref(schema, table, dialect);
         let sql = edit::delete_sql(&table_ref, &keys, dialect)?;
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for item in &keys {
             query = query.bind(edit::bind_text(&item.cell));
         }
@@ -677,7 +679,10 @@ impl DatabaseDriver for PostgresDriver {
             .await
             .map_err(|error| ImportFailure::Before(error.into()))?;
         for (index, statement) in statements.iter().enumerate() {
-            if let Err(error) = (&mut *tx).execute(sqlx::raw_sql(statement)).await {
+            if let Err(error) = (&mut *tx)
+                .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(statement.as_str())))
+                .await
+            {
                 let _ = tx.rollback().await;
                 return Err(ImportFailure::Statement {
                     index,

@@ -1,7 +1,7 @@
 mod commands;
 mod diagnostics;
-mod edit;
 pub mod drivers;
+mod edit;
 pub mod error;
 mod logging;
 pub mod profiles;
