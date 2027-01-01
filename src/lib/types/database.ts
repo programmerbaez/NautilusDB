@@ -27,6 +27,10 @@ export interface ConnectionProfile {
   database: string;
   user: string;
   sslMode: SslMode;
+  tlsCaPath: string;
+  tlsClientCertPath: string;
+  tlsClientKeyPath: string;
+  tlsVerifyHostname: boolean;
   ssh: SshConfig | null;
   readOnly?: boolean;
 }

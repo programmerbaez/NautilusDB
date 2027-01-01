@@ -500,6 +500,10 @@ mod tests {
             database: path.to_string_lossy().into_owned(),
             user: String::new(),
             ssl_mode: crate::profiles::SslMode::Disable,
+            tls_ca_path: String::new(),
+            tls_client_cert_path: String::new(),
+            tls_client_key_path: String::new(),
+            tls_verify_hostname: true,
             ssh: None,
             read_only: false,
         }

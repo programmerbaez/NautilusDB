@@ -1,5 +1,9 @@
 use std::{fs, path::PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -46,6 +50,14 @@ pub struct ConnectionProfile {
     pub database: String,
     pub user: String,
     pub ssl_mode: SslMode,
+    #[serde(default)]
+    pub tls_ca_path: String,
+    #[serde(default)]
+    pub tls_client_cert_path: String,
+    #[serde(default)]
+    pub tls_client_key_path: String,
+    #[serde(default = "default_true")]
+    pub tls_verify_hostname: bool,
     #[serde(default)]
     pub ssh: Option<SshConfig>,
     #[serde(default)]

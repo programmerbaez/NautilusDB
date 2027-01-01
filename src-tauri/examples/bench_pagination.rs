@@ -409,9 +409,14 @@ async fn bench_sqlite(settings: &Settings) -> BenchResult<()> {
         database: path.to_string_lossy().into_owned(),
         user: String::new(),
         ssl_mode: SslMode::Disable,
+        tls_ca_path: String::new(),
+        tls_client_cert_path: String::new(),
+        tls_client_key_path: String::new(),
+        tls_verify_hostname: true,
         ssh: None,
+        read_only: false,
     };
-    let driver = connect(&profile, None, None).await?;
+    let driver = connect(&profile, None, None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
     driver.ping().await?;
     driver.execute_query(query, 0, settings.page_size).await?;
@@ -494,9 +499,14 @@ async fn bench_postgres(settings: &Settings) -> BenchResult<()> {
         database,
         user,
         ssl_mode: SslMode::Disable,
+        tls_ca_path: String::new(),
+        tls_client_cert_path: String::new(),
+        tls_client_key_path: String::new(),
+        tls_verify_hostname: true,
         ssh: None,
+        read_only: false,
     };
-    let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None).await?;
+    let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
     driver.ping().await?;
     driver.execute_query(query, 0, settings.page_size).await?;
@@ -585,9 +595,14 @@ async fn bench_mysql(settings: &Settings) -> BenchResult<()> {
         database,
         user,
         ssl_mode: SslMode::Disable,
+        tls_ca_path: String::new(),
+        tls_client_cert_path: String::new(),
+        tls_client_key_path: String::new(),
+        tls_verify_hostname: true,
         ssh: None,
+        read_only: false,
     };
-    let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None).await?;
+    let driver: Arc<dyn DatabaseDriver> = connect(&profile, Some(&password), None, None).await?;
     let query = "SELECT * FROM bench_items ORDER BY id";
     driver.ping().await?;
     driver.execute_query(query, 0, settings.page_size).await?;

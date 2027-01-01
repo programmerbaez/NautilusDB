@@ -19,9 +19,11 @@
   let form = $state({
     ...profile,
     readOnly: profile.readOnly ?? false,
+    tlsVerifyHostname: profile.engine === 'mongodb' ? true : profile.tlsVerifyHostname,
     ssh: profile.ssh ? { ...profile.ssh } : null
   });
   let sshSecret = $state('');
+  let tlsKeyPassphrase = $state('');
   let password = $state('');
   let forget = $state(false);
   let busy = $state(false);
@@ -47,23 +49,56 @@
     label: t(`engine.${engine.value}`)
   })));
   const sql = $derived(form.engine === 'postgresql' || form.engine === 'mariadb');
+  const showTls = $derived(form.engine !== 'sqlite' && form.sslMode !== 'disable');
+  const hostnameApplicable = $derived(form.sslMode === 'verify-full' && form.engine !== 'mongodb');
+  const tlsPairIncomplete = $derived(
+    showTls && !!form.tlsClientCertPath.trim() !== !!form.tlsClientKeyPath.trim()
+  );
+
+  function clearTls() {
+    form.tlsCaPath = '';
+    form.tlsClientCertPath = '';
+    form.tlsClientKeyPath = '';
+    form.tlsVerifyHostname = true;
+    tlsKeyPassphrase = '';
+  }
 
   function setEngine(value: Engine) {
     const { port, user, database } = engineDefaults.find((e) => e.value === value)!;
     Object.assign(form, { engine: value, port, user, database });
     form.sslMode = value === 'postgresql' || value === 'mariadb' ? 'prefer' : 'disable';
+    clearTls();
     if (value === 'sqlite') form.ssh = null;
+  }
+
+  function setSslMode(value: SslMode) {
+    form.sslMode = value;
+    if (value !== 'verify-full' || form.engine === 'mongodb') form.tlsVerifyHostname = true;
   }
 
   async function pick() {
     const path = await open({ filters: [{ name: t('connection.sqliteFilter'), extensions: ['sqlite', 'sqlite3', 'db'] }] });
-    if (path) form.database = path;
+    if (typeof path === 'string') form.database = path;
+  }
+
+  async function pickTls(field: 'ca' | 'cert' | 'key') {
+    const path = await open({
+      title: t(`connection.tlsPick.${field}`),
+      filters: [{ name: t('connection.tlsFilter'), extensions: ['pem', 'crt', 'cer', 'key'] }]
+    });
+    if (typeof path !== 'string') return;
+    if (field === 'ca') form.tlsCaPath = path;
+    else if (field === 'cert') form.tlsClientCertPath = path;
+    else form.tlsClientKeyPath = path;
+    statusOk = false;
+    failure = null;
   }
 
   const toggleSsh = (on: boolean) =>
     (form.ssh = on ? { host: '', port: 22, user: '', keyPath: '~/.ssh/id_ed25519' } : null);
 
   const secret = () => (forget ? '' : password || null);
+  const tlsSecret = () => (showTls ? tlsKeyPassphrase || null : null);
 
   async function run(action: () => Promise<void>) {
     busy = true;
@@ -79,14 +114,14 @@
   }
 
   const test = () => run(async () => {
-    await testConnection($state.snapshot(form), secret(), sshSecret || null);
+    await testConnection($state.snapshot(form), secret(), sshSecret || null, tlsSecret());
     statusOk = true;
   });
 
   function save(event: SubmitEvent) {
     event.preventDefault();
     run(async () => {
-      await saveProfile($state.snapshot(form), secret(), sshSecret || null);
+      await saveProfile($state.snapshot(form), secret(), sshSecret || null, tlsSecret());
       toasts.success('toast.connectionSaved');
       onsaved();
     });
@@ -124,8 +159,54 @@
     <label class="check-row"><input type="checkbox" bind:checked={form.readOnly} /> {t('connection.readOnly')}</label>
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span>{t('connection.encryption')}</span>
-      <Select label={t('connection.encryption')} value={form.sslMode} options={sslOptions.filter((o) => sql || o.value !== 'prefer')} onchange={(v) => (form.sslMode = v)} />
+      <Select label={t('connection.encryption')} value={form.sslMode} options={sslOptions.filter((o) => sql || o.value !== 'prefer')} onchange={setSslMode} />
     </div>
+    {#if showTls}
+      <fieldset class="grid gap-2 rounded-xl border border-control p-3">
+        <legend class="px-1 text-sm font-medium">{t('connection.tlsSection')}</legend>
+        <p class="text-muted">{t('connection.tlsHint')}</p>
+        <div class="grid gap-1">
+          <label for="tls-ca-path">{t('connection.tlsCa')}</label>
+          <div class="flex gap-2">
+            <input id="tls-ca-path" class="field min-w-0 flex-1" bind:value={form.tlsCaPath} placeholder={t('connection.tlsPathPlaceholder')} />
+            <button type="button" class="btn" onclick={() => pickTls('ca')} aria-label={t('connection.tlsPick.ca')}>{t('connection.pick')}</button>
+          </div>
+        </div>
+        <div class="grid gap-1">
+          <label for="tls-client-cert-path">{t('connection.tlsCert')}</label>
+          <div class="flex gap-2">
+            <input id="tls-client-cert-path" class="field min-w-0 flex-1" bind:value={form.tlsClientCertPath} placeholder={t('connection.tlsPathPlaceholder')} />
+            <button type="button" class="btn" onclick={() => pickTls('cert')} aria-label={t('connection.tlsPick.cert')}>{t('connection.pick')}</button>
+          </div>
+        </div>
+        <div class="grid gap-1">
+          <label for="tls-client-key-path">{t('connection.tlsKey')}</label>
+          <div class="flex gap-2">
+            <input id="tls-client-key-path" class="field min-w-0 flex-1" bind:value={form.tlsClientKeyPath} placeholder={t('connection.tlsPathPlaceholder')} />
+            <button type="button" class="btn" onclick={() => pickTls('key')} aria-label={t('connection.tlsPick.key')}>{t('connection.pick')}</button>
+          </div>
+        </div>
+        {#if tlsPairIncomplete}
+          <p class="break-words text-accent">{t('connection.tlsPairError')}</p>
+        {/if}
+        {#if form.tlsClientKeyPath.trim()}
+          <label class="grid gap-1">{t('connection.tlsKeyPassphrase')}
+            <input class="field" type="password" bind:value={tlsKeyPassphrase}
+              placeholder={profile.id ? t('connection.unchanged') : ''} />
+          </label>
+          <p class="text-muted">{t('connection.tlsKeyPassphraseHint')}</p>
+        {/if}
+        <label class="check-row">
+          <input type="checkbox" bind:checked={form.tlsVerifyHostname} disabled={!hostnameApplicable} />
+          {t('connection.tlsVerifyHostname')}
+        </label>
+        {#if form.engine === 'mongodb' && form.sslMode === 'verify-full'}
+          <p class="text-muted">{t('connection.tlsMongoHostHint')}</p>
+        {:else}
+          <p class="text-muted">{t('connection.tlsVerifyHint')}</p>
+        {/if}
+      </fieldset>
+    {/if}
     <label class="check-row">
       <input type="checkbox" checked={form.ssh !== null} onchange={(e) => toggleSsh(e.currentTarget.checked)} />
       {t('connection.useSsh')}

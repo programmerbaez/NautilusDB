@@ -15,6 +15,7 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{safe_numbers, Cell, CellKind, ColumnMeta, QueryResult},
+    tls::{TempPem, TlsMaterial},
 };
 
 const OPERATIONS: &str =
@@ -289,6 +290,7 @@ pub struct MongoDriver {
     client: Client,
     database: String,
     read_only: bool,
+    _tls_temp: Option<TempPem>,
 }
 
 fn failed(e: mongodb::error::Error) -> AppError {
@@ -323,7 +325,12 @@ fn bson_cell(value: Bson) -> (Cell, CellKind) {
 }
 
 impl MongoDriver {
-    pub fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
+    pub fn connect(
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        tls_key_passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let material = TlsMaterial::load(profile, tls_key_passphrase)?;
         let mut options = ClientOptions::default();
         options.hosts = vec![ServerAddress::Tcp {
             host: profile.host.clone(),
@@ -339,15 +346,25 @@ impl MongoDriver {
             credential.source = Some("admin".into());
             options.credential = Some(credential);
         }
+        let mut temp = None;
         if matches!(profile.ssl_mode, SslMode::Require | SslMode::VerifyFull) {
             let mut tls = TlsOptions::default();
             tls.allow_invalid_certificates = Some(profile.ssl_mode == SslMode::Require);
+            if let Some(ca_path) = material.ca_path {
+                tls.ca_file_path = Some(ca_path);
+            }
+            if let (Some(cert), Some(key)) = (&material.client_cert_pem, &material.client_key_pem) {
+                let file = TempPem::combined(cert, key)?;
+                tls.cert_key_file_path = Some(file.path().to_path_buf());
+                temp = Some(file);
+            }
             options.tls = Some(Tls::Enabled(tls));
         }
         Ok(Self {
             client: Client::with_options(options).map_err(failed)?,
             database: profile.database.clone(),
             read_only: profile.read_only,
+            _tls_temp: temp,
         })
     }
 

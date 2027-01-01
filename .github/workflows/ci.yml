@@ -71,6 +71,104 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --manifest-path src-tauri/Cargo.toml --test mongo_integration -- --nocapture
+  tls-integration:
+    runs-on: ubuntu-22.04
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      NAUTILUSDB_TLS_TEST: 1
+      NAUTILUSDB_TLS_DIR: ${{ github.workspace }}/tls-certs
+      NAUTILUSDB_TLS_PASSPHRASE: nautilus-tls-test
+      NAUTILUSDB_TLS_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev xvfb openssl
+      - run: npm ci
+      - run: npm run build
+      - name: Generar certificados autofirmados
+        run: bash scripts/ci/tls-certs.sh "$NAUTILUSDB_TLS_DIR"
+      - name: Levantar motores con TLS y mTLS
+        run: |
+          set -euo pipefail
+          DIR="$NAUTILUSDB_TLS_DIR"
+          PG_OWNER="$(docker run --rm --entrypoint sh postgres:16 -c 'echo "$(id -u postgres):$(id -g postgres)"')"
+          MONGO_OWNER="$(docker run --rm --entrypoint sh mongo:7 -c 'echo "$(id -u mongodb):$(id -g mongodb)"')"
+          sudo chown "$PG_OWNER" "$DIR/server.key"
+          sudo chown "$MONGO_OWNER" "$DIR/mongo-server.pem"
+          sudo chmod 600 "$DIR/server.key" "$DIR/mongo-server.pem"
+
+          docker run -d --rm --name tls-postgres -p 55432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            -v "$DIR:/certs:ro" \
+            -v "$DIR/init-pg.sql:/docker-entrypoint-initdb.d/init.sql:ro" \
+            postgres:16 \
+            -c ssl=on \
+            -c ssl_cert_file=/certs/server.crt \
+            -c ssl_key_file=/certs/server.key \
+            -c ssl_ca_file=/certs/ca.crt \
+            -c hba_file=/certs/pg_hba.conf
+
+          docker run -d --rm --name tls-mariadb -p 53306:3306 \
+            -e MARIADB_ROOT_PASSWORD=rootpass \
+            -e MARIADB_DATABASE=tlsdb \
+            -v "$DIR:/certs:ro" \
+            -v "$DIR/init-mysql.sql:/docker-entrypoint-initdb.d/init.sql:ro" \
+            mariadb:11 \
+            --ssl-ca=/certs/ca.crt \
+            --ssl-cert=/certs/server.crt \
+            --ssl-key=/certs/server-other.key
+
+          docker run -d --rm --name tls-mongo -p 57017:27017 \
+            -v "$DIR:/certs:ro" \
+            mongo:7 \
+            --bind_ip_all \
+            --tlsMode requireTLS \
+            --tlsCertificateKeyFile /certs/mongo-server.pem \
+            --tlsCAFile /certs/ca.crt \
+            --tlsAllowConnectionsWithoutCertificates
+
+          docker run -d --rm --name tls-redis -p 56379:6379 \
+            -v "$DIR:/certs:ro" \
+            redis:7 \
+            redis-server --port 0 --tls-port 6379 \
+            --tls-cert-file /certs/server.crt \
+            --tls-key-file /certs/server-other.key \
+            --tls-ca-cert-file /certs/ca.crt \
+            --tls-auth-clients optional \
+            --save "" --appendonly no
+
+          wait_port() {
+            local port="$1"
+            for _ in $(seq 1 90); do
+              if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+                exec 3>&-
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+
+          for port in 55432 53306 57017 56379; do
+            name=""
+            case "$port" in
+              55432) name=tls-postgres ;;
+              53306) name=tls-mariadb ;;
+              57017) name=tls-mongo ;;
+              56379) name=tls-redis ;;
+            esac
+            if ! wait_port "$port"; then
+              echo "::error title=Contenedor TLS no listo::El puerto $port no abrió a tiempo."
+              docker logs "$name" || true
+              exit 1
+            fi
+          done
+          sleep 3
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --test tls_integration -- --nocapture
+      - if: always()
+        run: docker rm -f tls-postgres tls-mariadb tls-mongo tls-redis || true
   check:
     strategy:
       fail-fast: false

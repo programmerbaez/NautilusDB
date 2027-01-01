@@ -7,6 +7,9 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Añadido
 
+- TLS avanzado en perfiles y conexiones: CA personalizada (`tlsCaPath`), certificado y clave privada de cliente para mTLS (`tlsClientCertPath`, `tlsClientKeyPath`) y control de verificación del nombre del host (`tlsVerifyHostname`) en PostgreSQL, MariaDB/MySQL, MongoDB y Redis; la passphrase de la clave PKCS#8 cifrada se guarda en el llavero y nunca en `connections.json`.
+- UI de TLS en **Nueva conexión / Editar conexión** con selectores de archivo para CA, certificado y clave, validación de pares incompletos, rutas inexistentes y passphrase requerida o incorrecta, mensajes traducidos en español e inglés y bloqueo de la combinación no soportada en MongoDB.
+- Pruebas de integración TLS con certificados autofirmados generados con OpenSSL y contenedores PostgreSQL, MariaDB, MongoDB y Redis (`src-tauri/tests/tls_integration.rs`, `scripts/ci/tls-certs.sh` y job `tls-integration` en CI), y pruebas Playwright del flujo mTLS, validaciones, errores traducidos y accesibilidad.
 - Editor SQL asistido: autocompletado en CodeMirror alimentado por los metadatos reales de la conexión activa (esquemas, tablas, vistas, columnas, alias, funciones y palabras clave específicas de PostgreSQL, MariaDB/MySQL y SQLite), con catálogo por perfil precargado de forma concurrente y refrescado al conectar, reconectar o importar.
 - Ejecución de la sentencia bajo el cursor cuando no hay selección (o de la selección exacta si existe), con subrayado en el editor de la sentencia que se ejecutará y barra de estado con su número, total y vista previa; el botón **Ejecutar** respeta la misma resolución.
 - Formato SQL con `sql-formatter` en PostgreSQL, MariaDB/MySQL y SQLite mediante el botón **Formatear** y `Ctrl/Cmd+Mayús+F`, y comentado/descomentado de líneas con **Comentar** y `Ctrl/Cmd+/`.

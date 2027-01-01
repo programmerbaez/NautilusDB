@@ -41,7 +41,7 @@ impl ErrorCode {
                 "Comprueba que el servidor esté encendido y accesible, y revisa el host, el puerto, la red y el firewall.",
             ),
             Self::Ssl => Some(
-                "Revisa el modo de cifrado y el certificado del servidor, o prueba con «Preferir SSL».",
+                "Revisa el modo de cifrado, la CA personalizada, el certificado de cliente y la verificación del nombre del host, o prueba con «Preferir SSL».",
             ),
             Self::Ssh => Some(
                 "Verifica el servidor SSH, el usuario, la clave o contraseña, y que el host esté registrado en known_hosts.",
@@ -171,9 +171,7 @@ fn classify_sqlx(error: &sqlx::Error) -> ErrorCode {
             }
             classify_text(&format!("{code} {}", db.message())).unwrap_or(ErrorCode::Driver)
         }
-        sqlx::Error::Io(error) => {
-            classify_text(&error.to_string()).unwrap_or(ErrorCode::Network)
-        }
+        sqlx::Error::Io(error) => classify_text(&error.to_string()).unwrap_or(ErrorCode::Network),
         sqlx::Error::Tls(_) => ErrorCode::Ssl,
         sqlx::Error::PoolTimedOut => ErrorCode::Timeout,
         sqlx::Error::PoolClosed | sqlx::Error::WorkerCrashed => ErrorCode::Driver,
@@ -269,7 +267,10 @@ mod tests {
             AppError::Driver("Redis: invalid peer certificate".into()).code(),
             ErrorCode::Ssl
         );
-        assert_eq!(AppError::Ssh("autenticación rechazada".into()).code(), ErrorCode::Ssh);
+        assert_eq!(
+            AppError::Ssh("autenticación rechazada".into()).code(),
+            ErrorCode::Ssh
+        );
         assert_eq!(
             AppError::Timeout("La consulta superó los 60 segundos.".into()).code(),
             ErrorCode::Timeout
@@ -278,7 +279,10 @@ mod tests {
             AppError::Driver("syntax error at or near SELECT".into()).code(),
             ErrorCode::Driver
         );
-        assert_eq!(AppError::Invalid("Falta el host.".into()).code(), ErrorCode::Invalid);
+        assert_eq!(
+            AppError::Invalid("Falta el host.".into()).code(),
+            ErrorCode::Invalid
+        );
         assert_eq!(
             AppError::Update("firma inválida".into()).code(),
             ErrorCode::Update
@@ -287,8 +291,10 @@ mod tests {
 
     #[test]
     fn serializes_code_message_and_action() {
-        let value = serde_json::to_value(AppError::Timeout("La consulta superó los 60 segundos.".into()))
-            .unwrap();
+        let value = serde_json::to_value(AppError::Timeout(
+            "La consulta superó los 60 segundos.".into(),
+        ))
+        .unwrap();
         assert_eq!(value["code"], "timeout");
         assert!(value["message"].as_str().unwrap().contains("60 segundos"));
         assert!(value["detail"].as_str().unwrap().contains("60 segundos"));
@@ -297,11 +303,26 @@ mod tests {
 
     #[test]
     fn sqlx_database_auth_codes_are_recognized() {
-        assert_eq!(classify_text("28000 invalid_authorization_specification"), Some(ErrorCode::Auth));
-        assert_eq!(classify_text("error: password authentication failed for user"), Some(ErrorCode::Auth));
-        assert_eq!(classify_text("Access denied for user 'root'@'localhost'"), Some(ErrorCode::Auth));
+        assert_eq!(
+            classify_text("28000 invalid_authorization_specification"),
+            Some(ErrorCode::Auth)
+        );
+        assert_eq!(
+            classify_text("error: password authentication failed for user"),
+            Some(ErrorCode::Auth)
+        );
+        assert_eq!(
+            classify_text("Access denied for user 'root'@'localhost'"),
+            Some(ErrorCode::Auth)
+        );
         assert_eq!(classify_text("SSL handshake failed"), Some(ErrorCode::Ssl));
-        assert_eq!(classify_text("pool timed out while waiting"), Some(ErrorCode::Timeout));
-        assert_eq!(classify_text("error communicating with database: EOF"), Some(ErrorCode::Network));
+        assert_eq!(
+            classify_text("pool timed out while waiting"),
+            Some(ErrorCode::Timeout)
+        );
+        assert_eq!(
+            classify_text("error communicating with database: EOF"),
+            Some(ErrorCode::Network)
+        );
     }
 }

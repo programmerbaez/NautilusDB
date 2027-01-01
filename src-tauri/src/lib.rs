@@ -9,6 +9,7 @@ pub mod query;
 mod security;
 mod ssh;
 mod state;
+mod tls;
 mod transfer;
 mod updater;
 

@@ -37,6 +37,10 @@ const profile: ConnectionProfile = {
   database: 'shop',
   user: 'postgres',
   sslMode: 'prefer',
+  tlsCaPath: '',
+  tlsClientCertPath: '',
+  tlsClientKeyPath: '',
+  tlsVerifyHostname: true,
   ssh: null,
   readOnly: false
 };

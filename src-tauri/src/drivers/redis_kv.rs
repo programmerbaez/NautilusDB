@@ -6,8 +6,8 @@ use std::{
 
 use async_trait::async_trait;
 use redis::{
-    aio::MultiplexedConnection, AsyncConnectionConfig, Client, ConnectionAddr, IntoConnectionInfo,
-    RedisConnectionInfo, Value as Reply,
+    aio::MultiplexedConnection, AsyncConnectionConfig, Client, ClientTlsConfig, ConnectionAddr,
+    IntoConnectionInfo, RedisConnectionInfo, TlsCertificates, Value as Reply,
 };
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -18,6 +18,7 @@ use crate::{
     error::{AppError, Result},
     profiles::{ConnectionProfile, Engine, SslMode},
     query::{base64_encode, safe_numbers, Cell, QueryResult},
+    tls::TlsMaterial,
     transfer,
 };
 
@@ -139,16 +140,10 @@ fn parse_db(text: &str) -> Result<i64> {
     }
 }
 
-async fn open_connection(
-    address: &ConnectionAddr,
-    auth: &RedisConnectionInfo,
-    db: i64,
-) -> Result<MultiplexedConnection> {
-    let info = address
-        .clone()
-        .into_connection_info()
-        .map_err(failed)?
-        .set_redis_settings(auth.clone().set_db(db));
+async fn open_connection(client: &Client, db: i64) -> Result<MultiplexedConnection> {
+    let info = client.get_connection_info().clone();
+    let auth = info.redis_settings().clone().set_db(db);
+    let info = info.set_redis_settings(auth);
     let config = AsyncConnectionConfig::new()
         .set_connection_timeout(Some(Duration::from_secs(10)))
         .set_response_timeout(Some(Duration::from_secs(10)));
@@ -160,8 +155,7 @@ async fn open_connection(
 }
 
 pub struct RedisDriver {
-    address: ConnectionAddr,
-    auth: RedisConnectionInfo,
+    client: Client,
     connections: Mutex<HashMap<i64, MultiplexedConnection>>,
     db: AtomicI64,
 }
@@ -171,17 +165,24 @@ fn failed(e: redis::RedisError) -> AppError {
 }
 
 impl RedisDriver {
-    pub async fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
+    pub async fn connect(
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        tls_key_passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let material = TlsMaterial::load(profile, tls_key_passphrase)?;
         let db = parse_db(&profile.database)?;
         let (host, port) = (profile.host.clone(), profile.port);
-        let address = match profile.ssl_mode {
-            SslMode::Require | SslMode::VerifyFull => ConnectionAddr::TcpTls {
+        let use_tls = matches!(profile.ssl_mode, SslMode::Require | SslMode::VerifyFull);
+        let address = if use_tls {
+            ConnectionAddr::TcpTls {
                 host,
                 port,
                 insecure: profile.ssl_mode == SslMode::Require,
                 tls_params: None,
-            },
-            _ => ConnectionAddr::Tcp(host, port),
+            }
+        } else {
+            ConnectionAddr::Tcp(host, port)
         };
         let mut auth = RedisConnectionInfo::default();
         if !profile.user.is_empty() {
@@ -190,12 +191,39 @@ impl RedisDriver {
         if let Some(password) = password {
             auth = auth.set_password(password);
         }
-        let connection = open_connection(&address, &auth, db).await?;
+        let info = address
+            .into_connection_info()
+            .map_err(failed)?
+            .set_redis_settings(auth.set_db(db));
+        let client = if use_tls {
+            let certificates = TlsCertificates {
+                client_tls: match (&material.client_cert_pem, &material.client_key_pem) {
+                    (Some(cert), Some(key)) => Some(ClientTlsConfig {
+                        client_cert: cert.clone(),
+                        client_key: key.clone(),
+                    }),
+                    _ => None,
+                },
+                root_cert: material.ca_pem.clone(),
+            };
+            let built = Client::build_with_tls(info, certificates).map_err(failed)?;
+            if material.verify_hostname {
+                built
+            } else {
+                let mut updated = built.get_connection_info().clone();
+                let mut address = updated.addr().clone();
+                address.set_danger_accept_invalid_hostnames(true);
+                updated = updated.set_addr(address);
+                Client::open(updated).map_err(failed)?
+            }
+        } else {
+            Client::open(info).map_err(failed)?
+        };
+        let connection = open_connection(&client, db).await?;
         let mut connections = HashMap::new();
         connections.insert(db, connection);
         Ok(Self {
-            address,
-            auth,
+            client,
             connections: Mutex::new(connections),
             db: AtomicI64::new(db),
         })
@@ -209,7 +237,7 @@ impl RedisDriver {
         if let Some(connection) = self.connections.lock().await.get(&db) {
             return Ok(connection.clone());
         }
-        let connection = open_connection(&self.address, &self.auth, db).await?;
+        let connection = open_connection(&self.client, db).await?;
         let mut connections = self.connections.lock().await;
         let connection = connections
             .entry(db)

@@ -10,6 +10,7 @@ use crate::{
     profiles::{self, ConnectionProfile, Engine, SslMode},
     security,
     state::AppState,
+    tls,
 };
 
 fn validate(p: &ConnectionProfile) -> Result<()> {
@@ -30,17 +31,22 @@ fn validate(p: &ConnectionProfile) -> Result<()> {
         if blank(&ssh.host) || blank(&ssh.user) || ssh.port == 0 {
             return Err(AppError::Invalid("Completa los datos del servidor SSH.".into()));
         }
-        if p.ssl_mode == SslMode::VerifyFull {
+        if p.ssl_mode == SslMode::VerifyFull && p.tls_verify_hostname {
             return Err(AppError::Invalid(
                 "Con túnel SSH no se puede verificar el nombre del certificado.".into(),
             ));
         }
     }
+    tls::validate_profile(p)?;
     Ok(())
 }
 
 fn ssh_key(id: &str) -> String {
     format!("{id}:ssh")
+}
+
+fn tls_key(id: &str) -> String {
+    format!("{id}:tls")
 }
 
 /// Usa el secreto recibido o, si no llega, el guardado.
@@ -86,6 +92,7 @@ pub async fn save_profile(
     mut profile: ConnectionProfile,
     password: Option<String>,
     ssh_secret: Option<String>,
+    tls_key_passphrase: Option<String>,
 ) -> Result<ConnectionProfile> {
     let result: Result<ConnectionProfile> = async {
         validate(&profile)?;
@@ -94,6 +101,20 @@ pub async fn save_profile(
         if profile.id.is_empty() {
             profile.id = uuid::Uuid::new_v4().to_string();
         }
+        let tls_client = profile.engine != Engine::Sqlite
+            && profile.ssl_mode != SslMode::Disable
+            && !profile.tls_client_cert_path.trim().is_empty();
+        let stored_tls = if tls_key_passphrase.is_none() && tls_client {
+            security::get(&tls_key(&profile.id))?
+        } else {
+            None
+        };
+        let resolved_tls = match tls_key_passphrase.as_deref() {
+            Some("") => None,
+            Some(value) => Some(value.to_string()),
+            None => stored_tls,
+        };
+        let material = tls::TlsMaterial::load(&profile, resolved_tls.as_deref())?;
         if let Some(password) = password {
             security::set(&profile.id, &password)?;
         }
@@ -101,6 +122,11 @@ pub async fn save_profile(
             security::set(&ssh_key(&profile.id), "")?;
         } else if let Some(secret) = ssh_secret {
             security::set(&ssh_key(&profile.id), &secret)?;
+        }
+        match (material.client_key_encrypted, tls_key_passphrase.as_deref()) {
+            (true, Some(value)) => security::set(&tls_key(&profile.id), value)?,
+            (true, None) => {}
+            (false, _) => security::set(&tls_key(&profile.id), "")?,
         }
         match all.iter_mut().find(|p| p.id == profile.id) {
             Some(existing) => *existing = profile.clone(),
@@ -134,6 +160,7 @@ pub async fn delete_profile(app: AppHandle, state: State<'_, AppState>, id: Stri
         all.retain(|p| p.id != id);
         security::set(&id, "")?;
         security::set(&ssh_key(&id), "")?;
+        security::set(&tls_key(&id), "")?;
         profiles::store(&app, &all)?;
         if close(&state, &id).await {
             if let Some(profile) = existing {
@@ -155,13 +182,25 @@ pub async fn test_connection(
     profile: ConnectionProfile,
     password: Option<String>,
     ssh_secret: Option<String>,
+    tls_key_passphrase: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
     let result: Result<()> = async {
         validate(&profile)?;
         let password = resolve(password, &profile.id, &profile.id)?;
         let ssh_secret = resolve(ssh_secret, &profile.id, &ssh_key(&profile.id))?;
-        let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
+        let tls_passphrase = resolve(
+            tls_key_passphrase,
+            &profile.id,
+            &tls_key(&profile.id),
+        )?;
+        let driver = drivers::connect(
+            &profile,
+            password.as_deref(),
+            ssh_secret.as_deref(),
+            tls_passphrase.as_deref(),
+        )
+        .await?;
         let result = driver.ping().await;
         driver.disconnect().await;
         result
@@ -196,7 +235,14 @@ pub async fn connect(
     let result: Result<Vec<DbObject>> = async {
         let password = security::get(&id)?;
         let ssh_secret = security::get(&ssh_key(&id))?;
-        let driver = drivers::connect(&profile, password.as_deref(), ssh_secret.as_deref()).await?;
+        let tls_passphrase = security::get(&tls_key(&id))?;
+        let driver = drivers::connect(
+            &profile,
+            password.as_deref(),
+            ssh_secret.as_deref(),
+            tls_passphrase.as_deref(),
+        )
+        .await?;
         let objects = if profile.engine == Engine::Redis {
             Vec::new()
         } else {

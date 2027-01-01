@@ -24,14 +24,16 @@ export const listProfiles = async () =>
 export const saveProfile = (
   profile: ConnectionProfile,
   password: string | null,
-  sshSecret: string | null
-) => invoke<ConnectionProfile>('save_profile', { profile, password, sshSecret });
+  sshSecret: string | null,
+  tlsKeyPassphrase: string | null = null
+) => invoke<ConnectionProfile>('save_profile', { profile, password, sshSecret, tlsKeyPassphrase });
 export const deleteProfile = (id: string) => invoke<void>('delete_profile', { id });
 export const testConnection = (
   profile: ConnectionProfile,
   password: string | null,
-  sshSecret: string | null
-) => invoke<void>('test_connection', { profile, password, sshSecret });
+  sshSecret: string | null,
+  tlsKeyPassphrase: string | null = null
+) => invoke<void>('test_connection', { profile, password, sshSecret, tlsKeyPassphrase });
 export const connect = (id: string) => invoke<DbObject[]>('connect', { id });
 export const disconnect = (id: string) => invoke<void>('disconnect', { id });
 

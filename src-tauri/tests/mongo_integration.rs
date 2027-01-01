@@ -37,10 +37,14 @@ async fn mongo_driver(database: &str, read_only: bool) -> Arc<dyn DatabaseDriver
         database: database.into(),
         user: String::new(),
         ssl_mode: SslMode::Disable,
+        tls_ca_path: String::new(),
+        tls_client_cert_path: String::new(),
+        tls_client_key_path: String::new(),
+        tls_verify_hostname: true,
         ssh: None,
         read_only,
     };
-    connect(&profile, None, None).await.unwrap()
+    connect(&profile, None, None, None).await.unwrap()
 }
 
 async fn run(driver: &Arc<dyn DatabaseDriver>, query: &str) -> Value {

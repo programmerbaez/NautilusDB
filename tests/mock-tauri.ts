@@ -3,6 +3,7 @@ import type { ImportRowError } from '../src/lib/types/database';
 export interface MockOptions {
   delays?: Record<string, number>;
   openPath?: string | null;
+  openPaths?: Record<string, string>;
   savePath?: string | null;
   totalRows?: number;
   importFiles?: Record<string, string>;
@@ -96,6 +97,10 @@ export function mockTauri(options: MockOptions = {}) {
       database: 'shop',
       user: 'postgres',
       sslMode: 'prefer',
+      tlsCaPath: '',
+      tlsClientCertPath: '',
+      tlsClientKeyPath: '',
+      tlsVerifyHostname: true,
       ssh: null,
       readOnly: !!options.readOnly
     },
@@ -108,6 +113,10 @@ export function mockTauri(options: MockOptions = {}) {
       database: '0',
       user: '',
       sslMode: 'disable',
+      tlsCaPath: '',
+      tlsClientCertPath: '',
+      tlsClientKeyPath: '',
+      tlsVerifyHostname: true,
       ssh: null,
       readOnly: false
     }
@@ -122,6 +131,10 @@ export function mockTauri(options: MockOptions = {}) {
       database: 'shop',
       user: '',
       sslMode: 'disable',
+      tlsCaPath: '',
+      tlsClientCertPath: '',
+      tlsClientKeyPath: '',
+      tlsVerifyHostname: true,
       ssh: null,
       readOnly: false
     });
@@ -866,6 +879,62 @@ export function mockTauri(options: MockOptions = {}) {
     return result;
   }
 
+  function validateTls(profile: Record<string, any>, passphrase: string | null) {
+    if (profile.engine === 'sqlite' || profile.sslMode === 'disable') return;
+    const ca = String(profile.tlsCaPath ?? '').trim();
+    const cert = String(profile.tlsClientCertPath ?? '').trim();
+    const key = String(profile.tlsClientKeyPath ?? '').trim();
+    if (!!cert !== !!key) {
+      throw {
+        code: 'invalid',
+        message: 'Selecciona el certificado de cliente y la clave privada de cliente juntos.',
+        action: '',
+        detail: ''
+      };
+    }
+    for (const [path, label] of [
+      [ca, 'el archivo de CA'],
+      [cert, 'el archivo del certificado de cliente'],
+      [key, 'el archivo de la clave privada']
+    ] as const) {
+      if (!path) continue;
+      if (/missing|no-existe|inexistente/i.test(path)) {
+        throw {
+          code: 'invalid',
+          message: `No existe o no se puede leer ${label}: ${path}`,
+          action: '',
+          detail: ''
+        };
+      }
+    }
+    if (key && key.includes('legacy')) {
+      throw {
+        code: 'invalid',
+        message: 'No se pudo leer la clave privada cifrada; usa el formato PKCS#8 (ENCRYPTED PRIVATE KEY).',
+        action: '',
+        detail: ''
+      };
+    }
+    if (key && key.includes('encrypted')) {
+      if (!passphrase) {
+        throw {
+          code: 'invalid',
+          message: 'La clave privada está cifrada; escribe la passphrase de la clave de cliente.',
+          action: '',
+          detail: ''
+        };
+      }
+      if (passphrase !== 'nautilus-tls-test') {
+        throw {
+          code: 'invalid',
+          message: 'No se pudo descifrar la clave privada; revisa la passphrase de la clave de cliente.',
+          action: '',
+          detail: ''
+        };
+      }
+    }
+  }
+
   async function invoke(command: string, args: Record<string, any> = {}) {
     await wait(command);
     switch (command) {
@@ -1575,6 +1644,23 @@ export function mockTauri(options: MockOptions = {}) {
       }
       case 'save_profile': {
         const profile = { ...args.profile, id: args.profile.id || `new-${currentProfiles.length + 1}` };
+        const storedPass = ((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>;
+        const passphrase = args.tlsKeyPassphrase ?? storedPass[profile.id] ?? null;
+        validateTls(profile, passphrase);
+        if (profile.tlsClientKeyPath && profile.tlsClientKeyPath.includes('encrypted')) {
+          storedPass[profile.id] = args.tlsKeyPassphrase ?? '';
+        } else {
+          storedPass[profile.id] = '';
+        }
+        const calls = ((globalThis as any).__profileCalls ??= []) as Record<string, any>[];
+        calls.push({
+          command: 'save_profile',
+          id: profile.id,
+          password: args.password ?? null,
+          sshSecret: args.sshSecret ?? null,
+          tlsKeyPassphrase: args.tlsKeyPassphrase ?? null,
+          profile: clone(profile)
+        });
         const index = currentProfiles.findIndex((p) => p.id === profile.id);
         currentProfiles =
           index >= 0
@@ -1582,10 +1668,21 @@ export function mockTauri(options: MockOptions = {}) {
             : [...currentProfiles, profile];
         return profile;
       }
-      case 'delete_profile':
+      case 'delete_profile': {
+        delete (((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>)[args.id];
         currentProfiles = currentProfiles.filter((p) => p.id !== args.id);
         return null;
-      case 'test_connection':
+      }
+      case 'test_connection': {
+        const calls = ((globalThis as any).__profileCalls ??= []) as Record<string, any>[];
+        calls.push({
+          command: 'test_connection',
+          id: args.profile?.id ?? null,
+          password: args.password ?? null,
+          sshSecret: args.sshSecret ?? null,
+          tlsKeyPassphrase: args.tlsKeyPassphrase ?? null,
+          profile: clone(args.profile)
+        });
         if (args.profile?.name === 'Falla') {
           throw {
             code: 'network',
@@ -1594,7 +1691,11 @@ export function mockTauri(options: MockOptions = {}) {
             detail: 'Conexión rechazada'
           };
         }
+        const storedPass = ((globalThis as any).__tlsPassphrases ??= {}) as Record<string, string>;
+        const passphrase = args.tlsKeyPassphrase ?? storedPass[args.profile?.id ?? ''] ?? null;
+        validateTls(args.profile ?? {}, passphrase);
         return null;
+      }
       case 'import_sql':
         return 7;
       case 'read_import_file': {
@@ -1687,8 +1788,14 @@ export function mockTauri(options: MockOptions = {}) {
       case 'check_update':
       case 'install_update':
         return null;
-      case 'plugin:dialog|open':
+      case 'plugin:dialog|open': {
+        const title = String(args.options?.title ?? '');
+        if (options.openPaths) {
+          const match = Object.keys(options.openPaths).find((needle) => title.includes(needle));
+          if (match) return options.openPaths[match];
+        }
         return options.openPath ?? null;
+      }
       case 'plugin:dialog|save': {
         const title = String(args.options?.title ?? '');
         const defaultPath = String(args.options?.defaultPath ?? '');

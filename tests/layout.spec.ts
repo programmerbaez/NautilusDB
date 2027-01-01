@@ -110,15 +110,13 @@ test('objetivos táctiles de al menos 24px (32px en botones y campos)', async ({
   await inspect('diálogo de conexión');
 
   const rows = dialog.locator('.check-row');
-  await expect(rows).toHaveCount(2);
-  const rowBox = await rows.first().boundingBox();
-  expect(rowBox).not.toBeNull();
-  expect(rowBox!.height).toBeGreaterThanOrEqual(32);
-  expect(rowBox!.width).toBeGreaterThanOrEqual(24);
-  const readOnlyBox = await rows.nth(1).boundingBox();
-  expect(readOnlyBox).not.toBeNull();
-  expect(readOnlyBox!.height).toBeGreaterThanOrEqual(32);
-  expect(readOnlyBox!.width).toBeGreaterThanOrEqual(24);
+  await expect(rows).toHaveCount(3);
+  for (const index of [0, 1, 2]) {
+    const box = await rows.nth(index).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeGreaterThanOrEqual(32);
+    expect(box!.width).toBeGreaterThanOrEqual(24);
+  }
 
   await dialog.getByRole('button', { name: /^Motor:/ }).click();
   await expect(page.getByRole('listbox', { name: 'Motor' })).toBeVisible();

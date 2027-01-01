@@ -197,6 +197,23 @@ const esMessages = {
   'connection.cancel': 'Cancelar',
   'connection.save': 'Guardar',
   'connection.sqliteFilter': 'SQLite',
+  'connection.pick': 'Examinar…',
+  'connection.tlsSection': 'TLS / mTLS',
+  'connection.tlsHint': 'La CA valida el certificado del servidor; el certificado y la clave de cliente permiten mTLS. Las rutas admiten ~.',
+  'connection.tlsCa': 'CA personalizada (opcional)',
+  'connection.tlsCert': 'Certificado de cliente (opcional)',
+  'connection.tlsKey': 'Clave privada de cliente (opcional)',
+  'connection.tlsPathPlaceholder': 'Ruta del archivo…',
+  'connection.tlsFilter': 'Certificados y claves',
+  'connection.tlsPick.ca': 'Examinar… archivo de CA',
+  'connection.tlsPick.cert': 'Examinar… certificado de cliente',
+  'connection.tlsPick.key': 'Examinar… clave privada',
+  'connection.tlsPairError': 'Selecciona el certificado de cliente y la clave privada de cliente juntos.',
+  'connection.tlsKeyPassphrase': 'Passphrase de la clave de cliente',
+  'connection.tlsKeyPassphraseHint': 'Se guarda en el llavero del sistema; déjala vacía para conservar la guardada.',
+  'connection.tlsVerifyHostname': 'Verificar el host del certificado',
+  'connection.tlsVerifyHint': 'Solo se aplica con «Verificar certificado»; desmárcala si el certificado no coincide con el host configurado.',
+  'connection.tlsMongoHostHint': 'MongoDB no permite desactivar solo la verificación del nombre del host.',
 
   'ssl.disable': 'Sin SSL',
   'ssl.prefer': 'Preferir SSL',
@@ -713,6 +730,23 @@ const enMessages: Record<MessageKey, string> = {
   'connection.cancel': 'Cancel',
   'connection.save': 'Save',
   'connection.sqliteFilter': 'SQLite',
+  'connection.pick': 'Browse…',
+  'connection.tlsSection': 'TLS / mTLS',
+  'connection.tlsHint': 'The CA validates the server certificate; the client certificate and key enable mTLS. Paths support ~.',
+  'connection.tlsCa': 'Custom CA (optional)',
+  'connection.tlsCert': 'Client certificate (optional)',
+  'connection.tlsKey': 'Client private key (optional)',
+  'connection.tlsPathPlaceholder': 'File path…',
+  'connection.tlsFilter': 'Certificates and keys',
+  'connection.tlsPick.ca': 'Browse… CA file',
+  'connection.tlsPick.cert': 'Browse… client certificate',
+  'connection.tlsPick.key': 'Browse… private key',
+  'connection.tlsPairError': 'Select the client certificate and client private key together.',
+  'connection.tlsKeyPassphrase': 'Client key passphrase',
+  'connection.tlsKeyPassphraseHint': 'Stored in the system keychain; leave empty to keep the saved one.',
+  'connection.tlsVerifyHostname': 'Verify certificate host',
+  'connection.tlsVerifyHint': 'Only applies with “Verify certificate”; clear it if the certificate does not match the configured host.',
+  'connection.tlsMongoHostHint': 'MongoDB does not allow disabling hostname verification alone.',
 
   'ssl.disable': 'No SSL',
   'ssl.prefer': 'Prefer SSL',
@@ -1132,7 +1166,7 @@ const esHelp: HelpContent = {
     {
       title: 'Llavero del sistema',
       paragraphs: [
-        'Las contraseñas de conexión y los secretos SSH se guardan en el llavero del sistema con el servicio io.github.nautilusdb; nunca se escriben en connections.json.',
+        'Las contraseñas de conexión, los secretos SSH y las passphrases de claves TLS se guardan en el llavero del sistema con el servicio io.github.nautilusdb; nunca se escriben en connections.json.',
         'macOS usa el Llavero de acceso, Windows el Administrador de credenciales y Linux GNOME Keyring o KWallet.',
         'Si aparece un error de llavero (keyring), desbloquéalo e inténtalo de nuevo. Al eliminar una conexión o marcar «Borrar la contraseña guardada» se borran sus entradas.'
       ]
@@ -1151,7 +1185,8 @@ const esHelp: HelpContent = {
       paragraphs: [
         'Sin SSL: sin cifrado. Preferir SSL: intenta cifrar y continúa sin SSL si el servidor no lo ofrece (solo PostgreSQL y MariaDB/MySQL).',
         'Exigir SSL: cifra la conexión pero no valida la identidad del servidor; en MongoDB y Redis permite certificados no válidos. Úsalo solo en pruebas.',
-        'Verificar certificado: valida el certificado y el nombre del host; falla con certificados autofirmados o nombres que no coinciden. No se puede combinar con túnel SSH.'
+        'Verificar certificado: valida el certificado con la CA del sistema o la CA personalizada indicada y, si está marcada, el nombre del host. Para certificados autofirmados indica el archivo de CA; con túnel SSH solo se permite si desmarcas la verificación del nombre del host.',
+        'CA personalizada y certificado/clave de cliente (mTLS): las rutas admiten ~. La passphrase de la clave se guarda en el llavero del sistema y nunca en connections.json. Las claves cifradas deben estar en formato PKCS#8 (ENCRYPTED PRIVATE KEY). MongoDB no permite desactivar solo la verificación del nombre del host, por lo que esa casilla queda bloqueada.'
       ]
     },
     {
@@ -1279,7 +1314,7 @@ const enHelp: HelpContent = {
     {
       title: 'System keychain',
       paragraphs: [
-        'Connection passwords and SSH secrets are stored in the system keychain under the io.github.nautilusdb service; they are never written to connections.json.',
+        'Connection passwords, SSH secrets, and TLS key passphrases are stored in the system keychain under the io.github.nautilusdb service; they are never written to connections.json.',
         'macOS uses Keychain Access, Windows uses Credential Manager, and Linux uses GNOME Keyring or KWallet.',
         'If a keychain (keyring) error appears, unlock it and try again. Deleting a connection or checking “Delete saved password” removes its entries.'
       ]
@@ -1298,7 +1333,8 @@ const enHelp: HelpContent = {
       paragraphs: [
         'No SSL: no encryption. Prefer SSL: tries to encrypt and falls back to no SSL if the server does not offer it (PostgreSQL and MariaDB/MySQL only).',
         'Require SSL: encrypts the connection but does not validate the server identity; on MongoDB and Redis it allows invalid certificates. Use only for testing.',
-        'Verify certificate: validates the certificate and hostname; it fails for self-signed certificates or mismatched names. It cannot be combined with an SSH tunnel.'
+        'Verify certificate: validates the certificate with the system CA or the specified custom CA and, when checked, the hostname. For self-signed certificates specify the CA file; over an SSH tunnel it is only allowed if you clear hostname verification.',
+        'Custom CA and client certificate/key (mTLS): paths support ~. The key passphrase is stored in the system keychain and never in connections.json. Encrypted keys must be in PKCS#8 format (ENCRYPTED PRIVATE KEY). MongoDB does not allow disabling hostname verification alone, so that checkbox is locked.'
       ]
     },
     {
@@ -1378,7 +1414,7 @@ const esErrors: Record<ErrorCodeKey, ErrorEntry> = {
   },
   ssl: {
     title: 'Error de SSL/TLS',
-    action: 'Revisa el modo de cifrado y el certificado del servidor, o prueba con «Preferir SSL».'
+    action: 'Revisa el modo de cifrado, la CA personalizada, el certificado de cliente y la verificación del nombre del host, o prueba con «Preferir SSL».'
   },
   ssh: {
     title: 'Error del túnel SSH',
@@ -1419,7 +1455,7 @@ const enErrors: Record<ErrorCodeKey, ErrorEntry> = {
   },
   ssl: {
     title: 'SSL/TLS error',
-    action: 'Check the encryption mode and the server certificate, or try “Prefer SSL”.'
+    action: 'Check the encryption mode, custom CA, client certificate, and hostname verification, or try “Prefer SSL”.'
   },
   ssh: {
     title: 'SSH tunnel error',
@@ -1461,6 +1497,24 @@ const enBackend: BackendTranslations = {
     'Completa los datos del servidor SSH.': 'Fill in the SSH server details.',
     'Con túnel SSH no se puede verificar el nombre del certificado.':
       'Certificate hostname verification is not available over an SSH tunnel.',
+    'Selecciona el certificado de cliente y la clave privada de cliente juntos.':
+      'Select the client certificate and client private key together.',
+    'La clave privada está cifrada; escribe la passphrase de la clave de cliente.':
+      'The private key is encrypted; enter the client key passphrase.',
+    'No se pudo descifrar la clave privada; revisa la passphrase de la clave de cliente.':
+      'Could not decrypt the private key; check the client key passphrase.',
+    'No se pudo leer la clave privada cifrada; usa el formato PKCS#8 (ENCRYPTED PRIVATE KEY).':
+      'Could not read the encrypted private key; use PKCS#8 format (ENCRYPTED PRIVATE KEY).',
+    'MongoDB no permite desactivar la verificación del nombre del host; mantén marcada la verificación del nombre.':
+      'MongoDB does not allow disabling hostname verification alone; keep hostname verification checked.',
+    'El archivo de CA no contiene ningún certificado PEM.':
+      'The CA file does not contain any PEM certificate.',
+    'El archivo del certificado de cliente no contiene ningún certificado PEM.':
+      'The client certificate file does not contain any PEM certificate.',
+    'El archivo de la clave privada no contiene una clave privada PEM.':
+      'The private key file does not contain a PEM private key.',
+    'El archivo de la clave privada no contiene ninguna clave privada PEM.':
+      'The private key file does not contain any PEM private key.',
     'El perfil ya no existe.': 'The profile no longer exists.',
     'La conexión está cerrada.': 'The connection is closed.',
     'La consulta superó los 60 segundos.': 'The query timed out after 60 seconds.',
@@ -1510,6 +1564,22 @@ const enBackend: BackendTranslations = {
       'Updates are not configured: the signing public key is missing in plugins.updater.pubkey.'
   },
   patterns: [
+    {
+      pattern: /^No existe o no se puede leer el archivo de CA: (.*)$/,
+      replacement: 'The CA file does not exist or cannot be read: $1'
+    },
+    {
+      pattern: /^No existe o no se puede leer el archivo del certificado de cliente: (.*)$/,
+      replacement: 'The client certificate file does not exist or cannot be read: $1'
+    },
+    {
+      pattern: /^No existe o no se puede leer el archivo de la clave privada: (.*)$/,
+      replacement: 'The client private key file does not exist or cannot be read: $1'
+    },
+    {
+      pattern: /^No se pudo preparar el archivo temporal TLS: (.*)$/,
+      replacement: 'Could not prepare the temporary TLS file: $1'
+    },
     {
       pattern: /^La consulta superó los (\d+) segundos\.$/,
       replacement: 'The query timed out after $1 seconds.'

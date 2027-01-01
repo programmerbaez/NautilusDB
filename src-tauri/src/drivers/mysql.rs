@@ -16,6 +16,7 @@ use crate::{
         iso_datetime, paginated_sql, single_statement, split_statements, Cell, CellKind,
         ColumnMeta, Page, QueryResult,
     },
+    tls::TlsMaterial,
     transfer::{self, ImportFailure, TableColumn},
 };
 
@@ -80,18 +81,33 @@ pub struct MySqlDriver {
 }
 
 impl MySqlDriver {
-    pub async fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
+    pub async fn connect(
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        tls_key_passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let tls = TlsMaterial::load(profile, tls_key_passphrase)?;
         let ssl = match profile.ssl_mode {
             SslMode::Disable => MySqlSslMode::Disabled,
             SslMode::Prefer => MySqlSslMode::Preferred,
             SslMode::Require => MySqlSslMode::Required,
-            SslMode::VerifyFull => MySqlSslMode::VerifyIdentity,
+            SslMode::VerifyFull if tls.verify_hostname => MySqlSslMode::VerifyIdentity,
+            SslMode::VerifyFull => MySqlSslMode::VerifyCa,
         };
         let mut options = MySqlConnectOptions::new()
             .host(&profile.host)
             .port(profile.port)
             .username(&profile.user)
             .ssl_mode(ssl);
+        if let Some(ca) = tls.ca_pem {
+            options = options.ssl_ca_from_pem(ca);
+        }
+        if let Some(cert) = tls.client_cert_pem {
+            options = options.ssl_client_cert_from_pem(cert);
+        }
+        if let Some(key) = tls.client_key_pem {
+            options = options.ssl_client_key_from_pem(key);
+        }
         if !profile.database.is_empty() {
             options = options.database(&profile.database);
         }

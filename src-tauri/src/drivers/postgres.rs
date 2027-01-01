@@ -16,6 +16,7 @@ use crate::{
         hex_decode, iso_datetime, paginated_sql, single_statement, split_statements, Cell,
         CellKind, ColumnMeta, Page, QueryResult,
     },
+    tls::TlsMaterial,
     transfer::{self, ImportFailure, TableColumn},
 };
 
@@ -69,12 +70,18 @@ pub struct PostgresDriver {
 }
 
 impl PostgresDriver {
-    pub async fn connect(profile: &ConnectionProfile, password: Option<&str>) -> Result<Self> {
+    pub async fn connect(
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        tls_key_passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let tls = TlsMaterial::load(profile, tls_key_passphrase)?;
         let ssl = match profile.ssl_mode {
             SslMode::Disable => PgSslMode::Disable,
             SslMode::Prefer => PgSslMode::Prefer,
             SslMode::Require => PgSslMode::Require,
-            SslMode::VerifyFull => PgSslMode::VerifyFull,
+            SslMode::VerifyFull if tls.verify_hostname => PgSslMode::VerifyFull,
+            SslMode::VerifyFull => PgSslMode::VerifyCa,
         };
         let mut options = PgConnectOptions::new()
             .host(&profile.host)
@@ -82,6 +89,15 @@ impl PostgresDriver {
             .username(&profile.user)
             .ssl_mode(ssl)
             .application_name("NautilusDB");
+        if let Some(ca) = tls.ca_pem {
+            options = options.ssl_root_cert_from_pem(ca);
+        }
+        if let Some(cert) = tls.client_cert_pem {
+            options = options.ssl_client_cert_from_pem(cert);
+        }
+        if let Some(key) = tls.client_key_pem {
+            options = options.ssl_client_key_from_pem(key);
+        }
         if !profile.database.is_empty() {
             options = options.database(&profile.database);
         }

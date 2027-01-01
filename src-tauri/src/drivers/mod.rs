@@ -278,6 +278,7 @@ pub async fn connect(
     profile: &ConnectionProfile,
     password: Option<&str>,
     ssh_secret: Option<&str>,
+    tls_key_passphrase: Option<&str>,
 ) -> Result<Arc<dyn DatabaseDriver>> {
     let mut target = profile.clone();
     let tunnel = match &profile.ssh {
@@ -291,13 +292,21 @@ pub async fn connect(
     };
     let attempt = async {
         let driver: Arc<dyn DatabaseDriver> = match target.engine {
-            Engine::Postgresql => {
-                Arc::new(postgres::PostgresDriver::connect(&target, password).await?)
+            Engine::Postgresql => Arc::new(
+                postgres::PostgresDriver::connect(&target, password, tls_key_passphrase).await?,
+            ),
+            Engine::Mariadb => {
+                Arc::new(mysql::MySqlDriver::connect(&target, password, tls_key_passphrase).await?)
             }
-            Engine::Mariadb => Arc::new(mysql::MySqlDriver::connect(&target, password).await?),
-            Engine::Mongodb => Arc::new(mongo::MongoDriver::connect(&target, password)?),
+            Engine::Mongodb => Arc::new(mongo::MongoDriver::connect(
+                &target,
+                password,
+                tls_key_passphrase,
+            )?),
             Engine::Sqlite => Arc::new(sqlite::SqliteDriver::connect(&target).await?),
-            Engine::Redis => Arc::new(redis_kv::RedisDriver::connect(&target, password).await?),
+            Engine::Redis => Arc::new(
+                redis_kv::RedisDriver::connect(&target, password, tls_key_passphrase).await?,
+            ),
         };
         Ok::<_, AppError>(driver)
     };

@@ -3247,6 +3247,7 @@ dependencies = [
  "keyring",
  "log",
  "mongodb",
+ "pkcs8 0.11.0",
  "redis",
  "regex",
  "russh",

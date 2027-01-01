@@ -125,10 +125,15 @@ En Windows el binario es `src-tauri/target/debug/nautilusdb.exe`. En Linux, el s
 - `tests/interaction.spec.ts`: navegación por teclado del enlace de salto, editor, árbol, pestañas, cuadrícula virtualizada, separador, historial, diálogos y selectores, con comprobaciones de foco.
 - `tests/pagination.spec.ts`: tamaño de página configurable y persistente en **Ajustes**, aviso de límite y navegación entre páginas con los identificadores esperados.
 - `tests/layout.spec.ts`: contraste AA de los tokens en ambos temas, objetivos táctiles mínimos, ventana 800×520 y zoom del 200 % (400×260).
+- `tests/tls.spec.ts`: CA personalizada, mTLS y passphrase en **Nueva conexión**, validación de rutas inexistentes y pares incompletos, errores TLS traducidos, bloqueo de la verificación de host en MongoDB y accesibilidad del formulario.
+
+### Pruebas de integración TLS
+
+`src-tauri/tests/tls_integration.rs` conecta con certificados autofirmados a PostgreSQL, MariaDB, MongoDB y Redis usando CA personalizada y mTLS. Requiere definir `NAUTILUSDB_TLS_TEST=1` y los certificados generados por `bash scripts/ci/tls-certs.sh tls-certs` (por defecto busca `tls-certs`, passphrase `nautilus-tls-test` y host `127.0.0.1`; los puertos y rutas se pueden ajustar con `NAUTILUSDB_TLS_*`). Sin `NAUTILUSDB_TLS_TEST=1` las pruebas se omiten para que `cargo test` funcione sin contenedores. El job `tls-integration` de CI levanta contenedores PostgreSQL, MariaDB, MongoDB y Redis con esos certificados y ejecuta la suite.
 
 La primera vez ejecuta `npx playwright install chromium` (en CI se usa `--with-deps`). Playwright también arranca con el Chromium instalado si defines `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`; en macOS detecta automáticamente Brave si Playwright no tiene su navegador. Las pruebas no necesitan binario Rust: `tests/mock-tauri.ts` simula los comandos Tauri mediante `page.addInitScript`.
 
-CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu el job `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto) y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
+CI (`.github/workflows/ci.yml`) ejecuta en Ubuntu el job `a11y` (`npm ci`, instalación de Chromium y `npm run test:a11y`, subiendo informes como artefacto), el job `tls-integration` (certificados OpenSSL, contenedores PostgreSQL, MariaDB, MongoDB y Redis y `cargo test --test tls_integration`) y, en Ubuntu, macOS y Windows, el job `check`: `npm ci`, `npm run check`, `npm run build`, Clippy, `cargo test`, compilación y smoke test, además de comprobar que la versión de `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json` coincide y que `--version` devuelve `NautilusDB <versión>`.
 
 ### Comprobación manual recomendada
 

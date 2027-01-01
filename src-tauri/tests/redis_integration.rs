@@ -43,10 +43,14 @@ async fn redis_driver() -> Arc<dyn DatabaseDriver> {
         database: "0".into(),
         user: String::new(),
         ssl_mode: SslMode::Disable,
+        tls_ca_path: String::new(),
+        tls_client_cert_path: String::new(),
+        tls_client_key_path: String::new(),
+        tls_verify_hostname: true,
         ssh: None,
         read_only: false,
     };
-    connect(&profile, None, None).await.unwrap()
+    connect(&profile, None, None, None).await.unwrap()
 }
 
 async fn run(driver: &Arc<dyn DatabaseDriver>, query: &str) -> Value {
