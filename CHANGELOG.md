@@ -7,6 +7,12 @@ Todos los cambios relevantes de NautilusDB se documentan aquí. El formato sigue
 
 ### Añadido
 
+- Editor SQL asistido: autocompletado en CodeMirror alimentado por los metadatos reales de la conexión activa (esquemas, tablas, vistas, columnas, alias, funciones y palabras clave específicas de PostgreSQL, MariaDB/MySQL y SQLite), con catálogo por perfil precargado de forma concurrente y refrescado al conectar, reconectar o importar.
+- Ejecución de la sentencia bajo el cursor cuando no hay selección (o de la selección exacta si existe), con subrayado en el editor de la sentencia que se ejecutará y barra de estado con su número, total y vista previa; el botón **Ejecutar** respeta la misma resolución.
+- Formato SQL con `sql-formatter` en PostgreSQL, MariaDB/MySQL y SQLite mediante el botón **Formatear** y `Ctrl/Cmd+Mayús+F`, y comentado/descomentado de líneas con **Comentar** y `Ctrl/Cmd+/`.
+- Resaltado de errores léxicos propios (cadenas, identificadores, comentarios y cadenas con etiqueta sin cerrar, paréntesis desbalanceados) y de errores del parser incremental de CodeMirror, con línea y columna en la barra de estado y diagnósticos subrayados.
+- Diálogo **Atajos de teclado** accesible desde el encabezado y desde **Ayuda**, con trampa y restauración de foco, contenido en español e inglés y atajos actualizados para ejecutar la sentencia actual, autocompletar, comentar y formatear.
+- Pruebas unitarias de extracción y resolución de sentencias, problemas léxicos, formato en los tres dialectos, catálogo/autocompletado y alias, y pruebas Playwright de autocompletado real, ejecución por cursor y selección, formato/atajos, lint con posición y accesibilidad del diálogo de atajos.
 - Modelo de resultados tipado con `Cell` (`null`, `text`, `number`, `bool`, `json`, `date`, `binary`) y `ColumnMeta` (nombre, tipo del motor y categoría) en `src-tauri/src/query.rs`, serializado al frontend.
 - Decodificación tipada por motor en PostgreSQL (`bytea` desde hexadecimal), MariaDB/MySQL (bytes crudos sin `from_utf8_lossy`, booleanos, fechas ISO, JSON y BLOB) y SQLite (clases de almacenamiento, BLOB no UTF-8, enteros grandes y detección de JSON), conservando precisión numérica y fechas ISO.
 - Renderizado diferenciado en la cuadrícula y el árbol JSON: `NULL`, booleanos, números exactos, fechas legibles, JSON plegable con panel de detalle, binarios en hexadecimal/base64 y copia exacta de la celda activa con `Ctrl/Cmd+C`.

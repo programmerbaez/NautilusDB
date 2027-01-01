@@ -1611,6 +1611,12 @@ export function mockTauri(options: MockOptions = {}) {
         if (args.table === 'customers') {
           return customerColumns.map((column) => ({ ...column }));
         }
+        if (args.table === 'order_summary') {
+          return viewColumns.map((column) => ({ ...column }));
+        }
+        if (args.table === 'daily_revenue') {
+          return noPkColumns.map((column) => ({ ...column }));
+        }
         return orderColumns.map((column) => ({ ...column }));
       }
       case 'export_table': {

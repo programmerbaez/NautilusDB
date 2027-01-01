@@ -2,7 +2,7 @@
   import { modal } from '$lib/attachments/modal';
   import { i18n, t } from '$lib/i18n';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, onshortcuts }: { onclose: () => void; onshortcuts?: () => void } = $props();
   const help = $derived(i18n.catalog.help);
 </script>
 
@@ -11,7 +11,12 @@
   <div class="grid gap-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 id="help-title" data-dialog-title tabindex="-1" class="text-base font-semibold">{t('help.title')}</h2>
-      <button type="button" class="btn" onclick={onclose}>{t('help.close')}</button>
+      <div class="flex flex-wrap items-center gap-2">
+        {#if onshortcuts}
+          <button type="button" class="btn" onclick={onshortcuts}>{t('help.allShortcuts')}</button>
+        {/if}
+        <button type="button" class="btn" onclick={onclose}>{t('help.close')}</button>
+      </div>
     </div>
     <section class="grid gap-2">
       <h3 class="text-sm font-semibold">{t('help.shortcutsTitle')}</h3>

@@ -96,6 +96,7 @@
 
   const activeResult = $derived(tab.activeResult);
   const resultCount = $derived(tab.results.length);
+  const sqlEditor = $derived(isSqlEngine(tab.profile.engine));
   const isMulti = $derived(tab.result?.type === 'multi');
   const tableResult = $derived(activeResult?.type === 'table' ? activeResult : null);
   const tableBlocker = $derived.by<TableBlocker | null>(() =>
@@ -634,6 +635,10 @@
       {#if tab.busy}<Spinner />{/if}
       {t('workspace.run')}
     </button>
+    <button type="button" class="btn" title={t('workspace.formatTitle')} disabled={!sqlEditor}
+      onclick={() => editor?.format()}>{t('workspace.format')}</button>
+    <button type="button" class="btn" title={t('workspace.commentTitle')} disabled={!sqlEditor}
+      onclick={() => editor?.toggleComment()}>{t('workspace.comment')}</button>
     <span class="min-w-0 max-w-48 truncate text-muted">{tab.profile.name}</span>
     {#if tab.profile.engine === 'redis'}
       <div class="w-28">

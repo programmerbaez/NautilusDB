@@ -18,6 +18,7 @@
   import { session } from '$lib/stores/session.svelte';
   import { toasts } from '$lib/stores/toast.svelte';
   import { redisState } from '$lib/stores/redis.svelte';
+  import { schemaCatalog } from '$lib/stores/schema';
   import * as bridge from '$lib/services/tauri-bridge';
   import type { ConnectionProfile, DbObject } from '$lib/types/database';
 
@@ -169,8 +170,11 @@
   const reload = () => run('load', async () => { profiles = await bridge.listProfiles(); });
   const open = (p: ConnectionProfile) => run(p.id, async () => {
     if (!objects[p.id]) {
-      objects[p.id] = await bridge.connect(p.id);
+      const list = await bridge.connect(p.id);
+      objects[p.id] = list;
       if (p.engine === 'redis') redisState.ensure(p.id, initialDb(p));
+      if (sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
+      else schemaCatalog.clear(p.id);
     }
     session.select(p);
   });
@@ -179,12 +183,16 @@
     if (p?.engine === 'redis') {
       redisState.bump(id);
     } else {
-      objects[id] = await bridge.connect(id);
+      const list = await bridge.connect(id);
+      objects[id] = list;
+      if (p && sqlEngine(p.engine)) void schemaCatalog.prepare(p, list);
+      else schemaCatalog.clear(id);
     }
   });
   const shut = (id: string) => run(id, async () => {
     await bridge.disconnect(id);
     delete objects[id];
+    schemaCatalog.clear(id);
     clearRedis(id);
     if (activeObject?.id === id) activeObject = null;
     session.forget(id);
@@ -205,6 +213,7 @@
   const remove = (id: string) => run(id, async () => {
     await bridge.deleteProfile(id);
     delete objects[id];
+    schemaCatalog.clear(id);
     clearRedis(id);
     session.forget(id);
     confirming = '';
@@ -277,7 +286,14 @@
         const affected = await bridge.importSql(id, path);
         toasts.success('sidebar.importDone', { count: affected });
       } finally {
-        objects[id] = await bridge.connect(id);
+        const list = await bridge.connect(id);
+        objects[id] = list;
+        const profile = profiles.find((item) => item.id === id);
+        if (profile && sqlEngine(profile.engine)) {
+          void schemaCatalog.prepare(profile, list);
+        } else {
+          schemaCatalog.clear(id);
+        }
         await tick();
         importButton?.focus();
       }
@@ -384,7 +400,7 @@
           {/if}
           <button type="button" class="icon-btn" title={t('sidebar.edit')}
             aria-label={t('sidebar.editNamed', { name: p.name })} disabled={busy !== ''}
-            onclick={() => { clearRedis(p.id); delete objects[p.id]; session.forget(p.id); editing = p; }}>
+            onclick={() => { clearRedis(p.id); delete objects[p.id]; schemaCatalog.clear(p.id); session.forget(p.id); editing = p; }}>
             <Pencil size={14} aria-hidden="true" />
           </button>
           {#if confirming === p.id}

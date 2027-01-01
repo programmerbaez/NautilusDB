@@ -29,7 +29,9 @@ export async function runQuery(page: Page, query: string) {
   await editor.click();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.keyboard.insertText(query);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.getByRole('button', { name: 'Ejecutar' }).click();
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
 }
 
 export function formatViolations(violations: Awaited<ReturnType<AxeBuilder['analyze']>>['violations']) {

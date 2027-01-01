@@ -9,6 +9,7 @@
   import AboutDialog from '$lib/components/layout/AboutDialog.svelte';
   import SettingsDialog from '$lib/components/layout/SettingsDialog.svelte';
   import HelpDialog from '$lib/components/layout/HelpDialog.svelte';
+  import ShortcutsDialog from '$lib/components/layout/ShortcutsDialog.svelte';
   import CloseTabDialog from '$lib/components/layout/CloseTabDialog.svelte';
   import { t } from '$lib/i18n';
   import { getAppInfo } from '$lib/services/tauri-bridge';
@@ -28,6 +29,7 @@
   let showAbout = $state(false);
   let showSettings = $state(false);
   let showHelp = $state(false);
+  let showShortcuts = $state(false);
 
   onMount(() => {
     if (!isTauri()) return;
@@ -80,6 +82,8 @@
       <button type="button" class="btn py-0.5" title={t('app.fontSizeTitle')}
         onclick={() => workbench.cycleFont()}>{t('app.fontSizeButton', { size: workbench.fontSize })}</button>
       <Select label={t('app.themeLabel')} value={theme.preference} options={themes} onchange={(v) => theme.set(v)} />
+      <button type="button" class="btn py-0.5" aria-label={t('help.shortcutsTitle')}
+        onclick={() => (showShortcuts = true)}>{t('app.shortcuts')}</button>
       <button type="button" class="btn py-0.5" onclick={() => (showHelp = true)}>{t('app.help')}</button>
       <button type="button" class="btn py-0.5" onclick={() => (showSettings = true)}>{t('app.settings')}</button>
       <button type="button" class="btn py-0.5" onclick={() => (showAbout = true)}>{t('app.about')}</button>
@@ -120,7 +124,12 @@
 {/if}
 
 {#if showHelp}
-  <HelpDialog onclose={() => (showHelp = false)} />
+  <HelpDialog onclose={() => (showHelp = false)}
+    onshortcuts={() => { showHelp = false; showShortcuts = true; }} />
+{/if}
+
+{#if showShortcuts}
+  <ShortcutsDialog onclose={() => (showShortcuts = false)} />
 {/if}
 
 {#if session.pendingClose}
